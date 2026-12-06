@@ -107,7 +107,7 @@ const TEST_ALIVE_MS = [250, 1300] as const;
 const TEST_DEAD_MS = 3000;
 // A speed test: pings, then a download of a few seconds, one server at a
 // time; shorter than the daemon's eight seconds, enough to watch.
-const SPEED_MAX = 12;
+const SPEED_MAX = 30;
 const SPEED_DEAD_MS = 1600;
 const SPEED_DOWNLOAD_S = 3.6;
 const SPEED_GAP_MS = 450;

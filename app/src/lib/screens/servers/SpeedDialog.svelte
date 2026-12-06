@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type Preset = 'current' | 'favorites' | 'best' | 'picked';
+  export type Preset = 'current' | 'favorites' | 'best' | 'sub' | 'picked';
 </script>
 
 <script lang="ts">
@@ -9,11 +9,12 @@
   import Dialog from '../../components/Dialog.svelte';
   import Icon from '../../components/Icon.svelte';
   import Segments from '../../components/Segments.svelte';
+  import Select, { type SelectItem } from '../../components/Select.svelte';
   import { bytes } from '../../format';
   import { ru } from '../../i18n/ru';
   import type { Server, SpeedResult, SpeedRun, SpeedSample, State } from '../../proto';
   import { bestOf, mbpsText, winner } from '../../rating';
-  import { favoritesOf } from '../../servers';
+  import { SPEED_MAX, favoritesOf, subPool } from '../../servers';
   import { daemon } from '../../store.svelte';
   import { displayName, flagOf } from '../../view';
   import SpeedGauge from './SpeedGauge.svelte';
@@ -26,6 +27,7 @@
     state: s,
     preset: first = 'current',
     picked = [],
+    sub: firstSub = null,
     autostart = false,
     onclose,
   }: {
@@ -33,33 +35,42 @@
     preset?: Preset;
     /** The servers of the "picked" preset: the one whose row was clicked. */
     picked?: string[];
+    /** The subscription of the "sub" preset: the one whose menu was used. */
+    sub?: string | null;
     /** Start at once: a row's button needs no second question. */
     autostart?: boolean;
     onclose: () => void;
   } = $props();
 
   const t = ru.speed;
-  const MAX = 12;
   // A server's turn takes about this long: three pings and the download.
   const TURN_S = 11;
 
   let preset = $state<Preset>(untrack(() => first));
   const byId = $derived(new Map(s.servers.map((x) => [x.id, x])));
+  // Subscriptions with something to measure; the first one unless a menu
+  // asked for another.
+  const subs = $derived(s.subs.filter((x) => s.servers.some((y) => y.sub === x.id)));
+  let subId = $state<string | null>(untrack(() => firstSub));
+  const sub = $derived(subs.find((x) => x.id === subId) ?? subs[0] ?? null);
+  const subItems = $derived<SelectItem[]>(subs.map((x) => ({ value: x.id, label: x.name, meta: ru.servers.count(s.servers.filter((y) => y.sub === x.id).length) })));
+  const ofSub = $derived(sub ? subPool(s, sub.id) : { ids: [], total: 0 });
   const pools = $derived<Record<Preset, string[]>>({
     current: s.server.selected ? [s.server.selected] : [],
     favorites: favoritesOf(s)
-      .slice(0, MAX)
+      .slice(0, SPEED_MAX)
       .map((x) => x.id),
     best: bestOf(s.servers, 5).map((x) => x.id),
+    sub: ofSub.ids,
     picked: picked.filter((id) => byId.has(id)),
   });
   const chosen = $derived(pools[preset]);
   const options = $derived(
-    (['current', 'favorites', 'best', 'picked'] as const)
-      .filter((p) => p !== 'picked' || picked.length > 0)
+    (['current', 'favorites', 'best', 'sub', 'picked'] as const)
+      .filter((p) => (p !== 'picked' || picked.length > 0) && (p !== 'sub' || subs.length > 0))
       .map((p) => ({ value: p, label: t.presets[p] })),
   );
-  const emptyText = $derived(preset === 'favorites' ? t.noFavorites : preset === 'best' ? t.noBest : t.noCurrent);
+  const emptyText = $derived(preset === 'favorites' ? t.noFavorites : preset === 'best' ? t.noBest : preset === 'sub' ? t.noSub : t.noCurrent);
 
   // ---- the run ----
 
@@ -243,6 +254,9 @@
       {#if mode === 'idle'}
         <span class="cap">{t.what}</span>
         <Segments label={t.what} {options} value={preset} onchange={(v) => (preset = v)} />
+        {#if preset === 'sub' && sub}
+          <Select items={subItems} value={sub.id} label={t.whichSub} placeholder={t.whichSub} onchange={(v) => (subId = v)} />
+        {/if}
         {#if chosen.length === 0}
           <p class="empty">{emptyText}</p>
         {:else}
@@ -258,6 +272,9 @@
           </ul>
           <div class="cost">
             <p>{t.cost(bytes(perServer), bytes(perServer * chosen.length))} {t.about(chosen.length * TURN_S)}</p>
+            {#if preset === 'sub' && ofSub.total > ofSub.ids.length}
+              <p>{t.subTooMany(ofSub.ids.length, ofSub.total)}</p>
+            {/if}
             <p>{s.vpn.phase === 'on' ? t.viaVpn : t.withoutVpn}</p>
             {#each lowSubs as sub (sub.id)}
               <p class="warn"><Icon name="alert" size={13} />{t.trafficLeft(sub.name, bytes(sub.totalBytes! - sub.usedBytes!))}</p>

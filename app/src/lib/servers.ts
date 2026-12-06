@@ -33,29 +33,57 @@ const byName = (a: Server, b: Server) => displayName(a).localeCompare(displayNam
 
 /**
  * Favourites first, in their order (the order of fallback servers), then
- * each subscription with the rest of its servers, then servers added by
- * link. A favourite is listed once, in the favourites: its subscription's
- * header says how many of its servers went there.
+ * each subscription with all of its servers, then servers added by link.
+ * A favourite is listed twice: in the favourites, and in its own group,
+ * where starring it put it on top instead of taking it away, so that it is
+ * still found where it was starred.
  */
 export function groupServers(s: State, favorites: Server[], query: string): Group[] {
   const groups: Group[] = [];
   const shown = (x: Server) => matches(x, query);
-  const starred = new Set(favorites.map((x) => x.id));
+  const rank = new Map(favorites.map((x, i) => [x.id, i]));
+  // Starred ones on top, in the favourites' order; the rest by name.
+  const ordered = (list: Server[]) =>
+    list.sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || byName(a, b));
   const fav = favorites.filter(shown);
   if (fav.length > 0 || (!query && favorites.length > 0)) {
     groups.push({ key: 'favorites', kind: 'favorites', sub: null, servers: fav, starred: 0 });
   }
   for (const sub of s.subs) {
     const own = s.servers.filter((x) => x.sub === sub.id);
-    const rest = own.filter((x) => !starred.has(x.id) && shown(x)).sort(byName);
+    const list = ordered(own.filter(shown));
     // A subscription stays on screen while it is not searched through: it
     // may have no servers at all and still need its menu.
-    if (query && rest.length === 0) continue;
-    groups.push({ key: sub.id, kind: 'sub', sub, servers: rest, starred: own.length - own.filter((x) => !starred.has(x.id)).length });
+    if (query && list.length === 0) continue;
+    groups.push({ key: sub.id, kind: 'sub', sub, servers: list, starred: own.filter((x) => rank.has(x.id)).length });
   }
-  const links = s.servers.filter((x) => x.sub === '' && !starred.has(x.id) && shown(x)).sort(byName);
+  const links = ordered(s.servers.filter((x) => x.sub === '' && shown(x)));
   if (links.length > 0) groups.push({ key: 'links', kind: 'links', sub: null, servers: links, starred: 0 });
   return groups;
+}
+
+/** Every server once, top to bottom as the groups list them. */
+export function listedIds(groups: Group[]): string[] {
+  return [...new Set(groups.flatMap((g) => g.servers.map((x) => x.id)))];
+}
+
+/** The most servers the daemon measures in one speed test. */
+export const SPEED_MAX = 30;
+
+/**
+ * A subscription's servers for a speed test: as the list shows them, by
+ * name. One too big for a run gives the servers that answered the last
+ * test, quickest first; `total` says how many there are in all.
+ */
+export function subPool(s: State, subId: string): { ids: string[]; total: number } {
+  const own = s.servers.filter((x) => x.sub === subId);
+  if (own.length <= SPEED_MAX) return { ids: [...own].sort(byName).map((x) => x.id), total: own.length };
+  const quick = (x: Server) => (x.alive && x.ping !== null ? x.ping : Infinity);
+  const ids = [...own]
+    .sort((a, b) => quick(a) - quick(b) || byName(a, b))
+    .slice(0, SPEED_MAX)
+    .map((x) => x.id);
+  return { ids, total: own.length };
 }
 
 /** Favourites in their order. */

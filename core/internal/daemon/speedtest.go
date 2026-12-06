@@ -24,8 +24,9 @@ const (
 	// speedPings: the middle of three is the ping, their spread the wobble.
 	speedPings = 3
 	// maxSpeedServers bounds one run: every server costs up to
-	// speed.Default.Bytes of the subscription's traffic.
-	maxSpeedServers = 12
+	// speed.Default.Bytes of the subscription's traffic. Enough for a whole
+	// subscription of a usual size; the window shows the cost before a run.
+	maxSpeedServers = 30
 	// How often the window hears about the download under way.
 	speedEvery = 150 * time.Millisecond
 	// A download that has to be given up on this early says nothing.
