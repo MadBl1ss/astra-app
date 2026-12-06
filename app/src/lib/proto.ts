@@ -240,6 +240,8 @@ export interface Settings {
   startOnBoot: boolean;
   /** While the VPN works, a few servers are pinged now and then to keep their rating fresh. */
   rating: boolean;
+  /** Route WSL traffic through the VPN in Smart mode too. */
+  routeWsl: boolean;
 }
 
 export type JournalCat = 'vpn' | 'server' | 'subs' | 'rules' | 'guard' | 'system';

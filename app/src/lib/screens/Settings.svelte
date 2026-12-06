@@ -318,6 +318,11 @@
   <section>
     <h2>{t.network}</h2>
     <div class="card">
+      <SettingRow label={t.wsl} note={t.wslNote} error={errors.routeWsl}>
+        {#snippet children()}
+          <Switch size="sm" label={t.wsl} checked={shown.routeWsl} onchange={(on) => set('routeWsl', on)} />
+        {/snippet}
+      </SettingRow>
       <SettingRow
         label={t.proxy}
         note={shown.localProxyPort > 0 ? t.proxyNote(shown.localProxyPort) : t.proxyOffNote}

@@ -19,6 +19,28 @@
         "server": "dns-proxy"
       },
       {
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": "tun-in"
+          },
+          {
+            "invert": true,
+            "process_path_regex": [
+              ".+"
+            ]
+          }
+        ],
+        "server": "dns-proxy",
+        "type": "logical"
+      },
+      {
+        "process_path_regex": [
+          "(?i)(?:^|[\\\\/])(wsl|wslhost|wslrelay|wslservice|ubuntu[0-9]*|vmmem(wsl)?)(\\.exe)?$"
+        ],
+        "server": "dns-proxy"
+      },
+      {
         "rule_set": [
           "itdog-inside",
           "itdog-google-ai"
@@ -259,6 +281,28 @@
       {
         "outbound": "proxy",
         "rule_set": "vpn"
+      },
+      {
+        "mode": "and",
+        "outbound": "proxy",
+        "rules": [
+          {
+            "inbound": "tun-in"
+          },
+          {
+            "invert": true,
+            "process_path_regex": [
+              ".+"
+            ]
+          }
+        ],
+        "type": "logical"
+      },
+      {
+        "outbound": "proxy",
+        "process_path_regex": [
+          "(?i)(?:^|[\\\\/])(wsl|wslhost|wslrelay|wslservice|ubuntu[0-9]*|vmmem(wsl)?)(\\.exe)?$"
+        ]
       },
       {
         "outbound": "proxy",

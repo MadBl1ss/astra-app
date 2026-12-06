@@ -423,15 +423,18 @@ function inAuto(host: string): boolean {
   return AUTO.some((d) => h === d || h.endsWith(`.${d}`));
 }
 
+const WSL_HOST = /(?:^|[\\/])(wsl|wslhost|wslrelay|wslservice|ubuntu\d*|vmmem(wsl)?)(\.exe)?$/i;
+
 /** Where a connection goes, in the order the engine applies the rules. */
-export function routeOf(rules: Rules, global: boolean, process: string, host: string, ip: string): 'vpn' | 'direct' {
+export function routeOf(rules: Rules, global: boolean, process: string, host: string, ip: string, routeWsl = true): 'vpn' | 'direct' {
   if (match(rules.direct, process, host, ip)) return 'direct';
   if (global || match(rules.vpn, process, host, ip)) return 'vpn';
+  if (routeWsl && (process === '' || WSL_HOST.test(process))) return 'vpn';
   return inAuto(host) ? 'vpn' : 'direct';
 }
 
 /** The answer of rules.check, worded as the daemon words it. */
-export function check(rules: Rules, global: boolean, target: string): { route: 'vpn' | 'direct'; because: string } | string {
+export function check(rules: Rules, global: boolean, routeWsl: boolean, target: string): { route: 'vpn' | 'direct'; because: string } | string {
   const n = normalize(undefined, target);
   if (typeof n === 'string') return n;
   const { kind, value } = n;
@@ -446,7 +449,10 @@ export function check(rules: Rules, global: boolean, target: string): { route: '
   if (global) return { route: 'vpn', because: text.checkGlobal };
   const v = match(rules.vpn, process, host, ip);
   if (v) return { route: 'vpn', because: text.checkVpnList(text.kindTitle[v.kind], v.value) };
-  if (kind === 'process') return { route: 'direct', because: text.checkProcess };
+  if (kind === 'process') {
+    if (routeWsl && WSL_HOST.test(value)) return { route: 'vpn', because: text.checkWsl };
+    return { route: 'direct', because: text.checkProcess };
+  }
   if (host && inAuto(host)) return { route: 'vpn', because: text.checkAuto('itdog-inside') };
   return { route: 'direct', because: text.checkNone };
 }
@@ -507,13 +513,13 @@ export class ConnectionMaker {
   #seq = 0;
   #weights = APPS.reduce((n, a) => n + a.weight, 0);
 
-  make(rules: Rules, global: boolean): Connection {
+  make(rules: Rules, global: boolean, routeWsl = true): Connection {
     let pick = this.#rnd() * this.#weights;
     const app = APPS.find((a) => (pick -= a.weight) < 0) ?? APPS[0]!;
     const host = app.hosts[Math.floor(this.#rnd() * app.hosts.length)]!;
     const numeric = ip4(host) !== null;
     const ip = numeric ? host : `198.51.100.${(hash(host) % 250) + 1}`;
-    const route = routeOf(rules, global, app.name, numeric ? '' : host, ip);
+    const route = routeOf(rules, global, app.name, numeric ? '' : host, ip, routeWsl);
     return {
       id: `c${++this.#seq}`,
       process: app.name,

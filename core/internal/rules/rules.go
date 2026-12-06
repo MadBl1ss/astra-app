@@ -187,6 +187,21 @@ var additions = []addition{
 	// sit out on every new connection.
 	{TagDirect, proto.KindProcess, "ExitLag.exe"},
 	{TagDirect, proto.KindProcess, "exitlag.exe"},
+
+	// Google Antigravity runs its agent, model calls and tool execution in
+	// background server processes (language_server* and the agy CLI) beside
+	// the Electron shell, and talks to Cloud Code / AI Code endpoints that
+	// are not all in the Google AI auto-list yet.
+	{TagVPN, proto.KindProcess, "Antigravity.exe"},
+	{TagVPN, proto.KindProcess, "antigravity.exe"},
+	{TagVPN, proto.KindProcess, "language_server.exe"},
+	{TagVPN, proto.KindProcess, "language_server_windows_x64.exe"},
+	{TagVPN, proto.KindProcess, "language_server_windows_arm64.exe"},
+	{TagVPN, proto.KindProcess, "agy.exe"},
+	{TagVPN, proto.KindSuffix, "aicode.googleapis.com"},
+	{TagVPN, proto.KindSuffix, "cloudcode-pa.googleapis.com"},
+	{TagVPN, proto.KindSuffix, "daily-cloudcode-pa.googleapis.com"},
+	{TagVPN, proto.KindSuffix, "autopush-cloudcode-pa.googleapis.com"},
 }
 
 // additionsFile records how many of additions this folder has taken.

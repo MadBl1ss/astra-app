@@ -303,7 +303,7 @@ export class MockTransport implements Transport {
         return {};
       case 'rules.check':
         return this.#soon(150, () => {
-          const answer = check(this.#rules, s.vpn.mode === 'global', p.target as string);
+          const answer = check(this.#rules, s.vpn.mode === 'global', s.settings.routeWsl, p.target as string);
           if (typeof answer === 'string') throw new RpcError(ErrorCode.invalid, answer);
           return answer;
         });
@@ -1018,8 +1018,11 @@ export class MockTransport implements Transport {
     if (patch.guard !== undefined) this.#log('guard', 'info', patch.guard ? text.guardOn : text.guardOff);
     if (patch.subWarnings !== undefined || patch.serverWarnings !== undefined) this.#seeHidden();
     this.#touch();
-    // These two are baked into the engine's config.
-    const rebuild = before.ipv6 !== s.settings.ipv6 || before.localProxyPort !== s.settings.localProxyPort;
+    // These are baked into the engine's config.
+    const rebuild =
+      before.ipv6 !== s.settings.ipv6 ||
+      before.localProxyPort !== s.settings.localProxyPort ||
+      before.routeWsl !== s.settings.routeWsl;
     if (rebuild && s.vpn.phase === 'on') this.#start();
   }
 
@@ -1364,7 +1367,8 @@ export class MockTransport implements Transport {
   /** A believable list of connections: the scheme and the rules screen use it. */
   #seedConns(): void {
     const global = this.#state.vpn.mode === 'global';
-    this.#conns = Array.from({ length: this.#connCount }, () => this.#maker.make(this.#rules, global));
+    const wsl = this.#state.settings.routeWsl;
+    this.#conns = Array.from({ length: this.#connCount }, () => this.#maker.make(this.#rules, global, wsl));
   }
 
   /** Once a second: traffic moves, numbers in State follow every other time. */
@@ -1372,9 +1376,10 @@ export class MockTransport implements Transport {
     const s = this.#state;
     if (this.#status !== 'connected' || s.vpn.phase !== 'on') return;
     const global = s.vpn.mode === 'global';
+    const wsl = s.settings.routeWsl;
     if (!this.#still) {
       for (let i = 0; i < this.#conns.length; i++) {
-        if (Math.random() < CHURN) this.#conns[i] = this.#maker.make(this.#rules, global);
+        if (Math.random() < CHURN) this.#conns[i] = this.#maker.make(this.#rules, global, wsl);
       }
     }
     const wobble = () => (this.#still ? 1 : 0.8 + Math.random() * 0.4);

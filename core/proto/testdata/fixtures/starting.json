@@ -163,7 +163,8 @@
     "autoUpdateSubs": "12h",
     "localProxyPort": 0,
     "startOnBoot": true,
-    "rating": true
+    "rating": true,
+    "routeWsl": true
   },
   "busy": "starting",
   "test": null,
