@@ -26,6 +26,7 @@
     best = false,
     fast = false,
     measuring = null,
+    tag = null,
     now,
     onselect,
     onstar,
@@ -51,6 +52,10 @@
     fast?: boolean;
     /** What a speed test is doing to this server right now. */
     measuring?: SpeedPhase | null;
+    /** Whose server it is: the subscription's name, grey (tone null) or in
+     *  one of the tag tints. In the favourites only, where it is not said by
+     *  the group. */
+    tag?: { name: string; tone: number | null } | null;
     /** The clock for "measured 3 h ago". */
     now: number;
     onselect: () => void;
@@ -102,7 +107,14 @@
     <span class="mark" aria-hidden="true">{#if selected}<Icon name="check" size={14} />{/if}</span>
     {#if selected}<span class="sr-only">{t.selected}:</span>{/if}
     <span class="flag">{flag ?? ''}</span>
-    <span class="name" title={server.name !== name ? server.name : undefined}>{name}</span>
+    <span class="title">
+      <span class="name" title={server.name !== name ? server.name : undefined}>{name}</span>
+      {#if tag}
+        <span class="tag" class:tinted={tag.tone !== null} title={tag.name} style:--tone={tag.tone !== null ? `var(--tag-${tag.tone + 1})` : undefined}>
+          <span class="sr-only">,</span>{tag.name}
+        </span>
+      {/if}
+    </span>
     {#if best}
       <span class="badge best" title={r.bestTitle}><Icon name="crown" size={12} />{r.best}</span>
     {:else if steady}
@@ -249,12 +261,43 @@
     text-align: center;
   }
 
-  .name {
+  .title {
+    display: flex;
     flex: 1;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .name {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* Whose server: quiet next to the name, never wider than a short word or
+     two; the name gives way first. */
+  .tag {
+    flex: none;
+    max-width: 96px;
+    padding: 0 6px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 10.5px;
+    letter-spacing: 0.02em;
+    line-height: 15px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tag.tinted {
+    border-color: color-mix(in srgb, var(--tone) 30%, transparent);
+    background: color-mix(in srgb, var(--tone) 10%, transparent);
+    color: var(--tone);
   }
 
   .proto {

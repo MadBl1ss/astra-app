@@ -38,6 +38,7 @@
   let list: HTMLUListElement | undefined = $state();
 
   const current = $derived(items.find((item) => item.value === value));
+  const hasFlags = $derived(items.some((item) => Boolean(item.flag)));
 
   function show(): void {
     if (disabled || items.length === 0) return;
@@ -142,7 +143,7 @@
           onclick={() => pick(item)}
           onpointermove={() => (active = i)}
         >
-          <span class="flag">{item.flag ?? ''}</span>
+          {#if hasFlags}<span class="flag">{item.flag ?? ''}</span>{/if}
           <span class="grow">{item.label}</span>
           {#if item.meta}<span class="meta {item.metaTone ?? 'none'}">{item.meta}</span>{/if}
           <span class="tick">{#if item.value === value}<Icon name="check" size={14} />{/if}</span>

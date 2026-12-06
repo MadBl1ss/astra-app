@@ -17,6 +17,15 @@
   --warn: #f5b84b;
   --bad: #f2555a;
 
+  /* The tints of subscription tags in the favourites, taken in turn. Text
+     colours: each keeps 4.5:1 on the surfaces, see pnpm contrast. */
+  --tag-1: #6cb2ff;
+  --tag-2: #b49bff;
+  --tag-3: #f58fc4;
+  --tag-4: #e3b25a;
+  --tag-5: #4fd1c5;
+  --tag-6: #ff9a76;
+
   /* The globe of Home is washed with a gradient of its state: from the
      state's own colour to a neighbour of it. Plain hex only: the canvas
      reads these and blends them itself. */
@@ -84,6 +93,13 @@
   --direct: #5a667c;
   --warn: #8f5d00;
   --bad: #be2f37;
+
+  --tag-1: #1f66c2;
+  --tag-2: #6a4fc4;
+  --tag-3: #b0306f;
+  --tag-4: #8a5a00;
+  --tag-5: #0b7570;
+  --tag-6: #b5481f;
 
   --globe-ok-a: #0f9d63;
   --globe-ok-b: #0b7fc9;

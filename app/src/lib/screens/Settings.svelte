@@ -10,6 +10,7 @@
   import { clock } from '../format';
   import { CITIES, cityOf } from '../globe/cities';
   import { ru } from '../i18n/ru';
+  import { prefs, type TagLook } from '../prefs.svelte';
   import type { EngineVersion, Settings, State } from '../proto';
   import { fileName, report } from '../report.svelte';
   import { daemon } from '../store.svelte';
@@ -93,6 +94,12 @@
     { value: 'system', label: t.themeSystem },
     { value: 'dark', label: t.themeDark },
     { value: 'light', label: t.themeLight },
+  ];
+
+  const tagLooks: readonly { value: TagLook; label: string }[] = [
+    { value: 'off', label: t.tagsOff },
+    { value: 'mono', label: t.tagsMono },
+    { value: 'color', label: t.tagsColor },
   ];
 
   let trayAtLogin = $state<boolean | null>(null);
@@ -376,6 +383,13 @@
         {#snippet children()}
           <div class="seg3">
             <Segments options={themes} value={theme.choice} label={t.theme} onchange={(choice) => theme.set(choice)} />
+          </div>
+        {/snippet}
+      </SettingRow>
+      <SettingRow label={t.tags} note={t.tagsNote[prefs.tags]}>
+        {#snippet children()}
+          <div class="seg3">
+            <Segments options={tagLooks} value={prefs.tags} label={t.tags} onchange={(look) => prefs.setTags(look)} />
           </div>
         {/snippet}
       </SettingRow>

@@ -12,10 +12,11 @@
   import Hint from '../components/Hint.svelte';
   import type { MenuItem } from '../components/Menu.svelte';
   import { ru } from '../i18n/ru';
+  import { prefs, TAG_TONES } from '../prefs.svelte';
   import type { Server, State, Sub } from '../proto';
   import { bestOf, fastIds } from '../rating';
   import { freshIn, progressOf, type Round } from '../rounds';
-  import { favoritesOf, groupServers, moved, pingOf, subFacts, type Group } from '../servers';
+  import { favoritesOf, groupServers, listedIds, moved, pingOf, subFacts, type Group } from '../servers';
   import { daemon } from '../store.svelte';
   import { displayName } from '../view';
   import AddDialog from './servers/AddDialog.svelte';
@@ -53,7 +54,7 @@
     order = ids;
     if (focusId) {
       await tick();
-      document.querySelector<HTMLButtonElement>(`.pick[data-id="${CSS.escape(focusId)}"]`)?.focus();
+      document.querySelector<HTMLButtonElement>(`#group-favorites .pick[data-id="${CSS.escape(focusId)}"]`)?.focus();
       const at = ids.indexOf(focusId);
       const server = s.servers.find((x) => x.id === focusId);
       if (server) announce = t.moved(displayName(server), at + 1);
@@ -111,6 +112,14 @@
   const groups = $derived(groupServers(s, favorites, query));
   const empty = $derived(s.servers.length === 0 && s.subs.length === 0);
 
+  // A favourite's subscription after its name; the tint goes by the
+  // subscription's place in the list, so that it stays put between runs.
+  const tags = $derived.by(() => {
+    const look = prefs.tags;
+    if (look === 'off') return null;
+    return new Map(s.subs.map((sub, i) => [sub.id, { name: sub.name, tone: look === 'color' ? i % TAG_TONES : null }]));
+  });
+
   function titleOf(group: Group): string {
     if (group.kind === 'favorites') return t.favorites;
     if (group.kind === 'links') return t.links;
@@ -120,6 +129,12 @@
   function menuOf(sub: Sub): MenuItem[] {
     return [
       { label: t.subUpdate, icon: 'refresh', disabled: busy !== null, onselect: () => daemon.rpc('subs.update', { id: sub.id }) },
+      {
+        label: t.subMeasure,
+        icon: 'gauge',
+        disabled: !canMeasure || !s.servers.some((x) => x.sub === sub.id),
+        onselect: () => (dialog = { kind: 'speed', preset: 'sub', picked: [], sub: sub.id, autostart: false }),
+      },
       { label: t.subRename, icon: 'edit', onselect: () => (dialog = { kind: 'rename', sub, name: sub.name, error: null }) },
       { label: t.subRemove, icon: 'trash', danger: true, onselect: () => (dialog = { kind: 'removeSub', sub }) },
     ];
@@ -139,7 +154,7 @@
   function testAll(): void {
     // Top to bottom as the list stands, search or not: the groups on top
     // answer first.
-    const ids = groupServers(s, favorites, '').flatMap((g) => g.servers.map((x) => x.id));
+    const ids = listedIds(groupServers(s, favorites, ''));
     void daemon.rpc('server.test', ids.length > 0 ? { ids } : {});
   }
 
@@ -196,7 +211,7 @@
   const canMeasure = $derived(phaseLets && busy === null);
 
   function measure(preset: Preset, picked: string[] = [], autostart = false): void {
-    dialog = { kind: 'speed', preset, picked, autostart };
+    dialog = { kind: 'speed', preset, picked, sub: null, autostart };
   }
 
   /** Opens the dialog of the test under way, or a new one on the server in use. */
@@ -211,7 +226,7 @@
     | { kind: 'rename'; sub: Sub; name: string; error: string | null }
     | { kind: 'removeSub'; sub: Sub }
     | { kind: 'removeServer'; server: Server }
-    | { kind: 'speed'; preset: Preset; picked: string[]; autostart: boolean }
+    | { kind: 'speed'; preset: Preset; picked: string[]; sub: string | null; autostart: boolean }
     | null;
   let dialog = $state<DialogState>(null);
   let working = $state(false);
@@ -381,10 +396,11 @@
                   fresh={freshIn(server, round)}
                   grip={group.kind === 'favorites' && !query && favorites.length > 1}
                   shift={group.kind === 'favorites' ? shiftOf(i, server.id) : 0}
-                  dragging={drag?.id === server.id}
+                  dragging={group.kind === 'favorites' && drag?.id === server.id}
                   best={server.id === crowned}
                   fast={fast.has(server.id)}
                   measuring={s.speed?.current === server.id ? s.speed.phase : null}
+                  tag={group.kind === 'favorites' ? (tags?.get(server.sub) ?? null) : null}
                   now={minute}
                   onmeasure={canMeasure ? () => measure('picked', [server.id], true) : undefined}
                   onselect={() => daemon.selectServer(server.id)}
@@ -406,7 +422,7 @@
 {#if dialog?.kind === 'add'}
   <AddDialog onclose={() => (dialog = null)} onadded={added} />
 {:else if dialog?.kind === 'speed'}
-  <SpeedDialog state={s} preset={dialog.preset} picked={dialog.picked} autostart={dialog.autostart} onclose={() => (dialog = null)} />
+  <SpeedDialog state={s} preset={dialog.preset} picked={dialog.picked} sub={dialog.sub} autostart={dialog.autostart} onclose={() => (dialog = null)} />
 {:else if dialog?.kind === 'rename'}
   <Dialog title={ru.renameDialog.title} onclose={() => (dialog = null)}>
     <Field label={ru.renameDialog.name} bind:value={dialog.name} error={dialog.error} disabled={working} onenter={rename} />

@@ -29,7 +29,7 @@ function ratio(a, b) {
 
 // Text colours and the surfaces they sit on. --line is not text: borders
 // need 3:1 only against what they separate, and they are decoration here.
-const texts = ['text', 'muted', 'vpn', 'warn', 'bad', 'direct'];
+const texts = ['text', 'muted', 'vpn', 'warn', 'bad', 'direct', 'tag-1', 'tag-2', 'tag-3', 'tag-4', 'tag-5', 'tag-6'];
 const grounds = ['bg', 'sky', 'surface', 'surface-2'];
 let failed = 0;
 for (const [name, theme] of [
