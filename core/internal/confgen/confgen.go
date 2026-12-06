@@ -61,7 +61,18 @@ const (
 	DevProxyPort = 20808
 	// GateTag is the inbound the daemon measures servers through, see Gate.
 	GateTag = "gate-in"
+
+	// WSLHostRegex matches host-side WSL helpers and Ubuntu launchers.
+	// WSL2 NAT traffic enters the TUN through WinNAT without any Windows
+	// socket owner (matched by the inverted process rule), while mirrored
+	// mode, WSL1 and DNS tunneling can surface under these executables.
+	WSLHostRegex = `(?i)(?:^|[\\/])(wsl|wslhost|wslrelay|wslservice|ubuntu[0-9]*|vmmem(wsl)?)(\.exe)?$`
 )
+
+var wslHostRE = regexp.MustCompile(WSLHostRegex)
+
+// IsWSLHost reports whether name or path belongs to a WSL host binary.
+func IsWSLHost(name string) bool { return wslHostRE.MatchString(name) }
 
 // ClashMode maps the protocol's mode to the Clash API's.
 func ClashMode(mode string) string {
@@ -122,6 +133,10 @@ type Input struct {
 
 	IPv6        string // proto.IPv6Tunnel: IPv6 goes into the TUN; proto.IPv6Block: IPv4 only
 	StrictRoute bool
+	// RouteWSL sends WSL traffic through the VPN in Smart mode: kernel-
+	// forwarded WSL2 packets that arrive on the TUN without a Windows socket
+	// owner, plus WSL host helpers. Ignored when NoTUN is set.
+	RouteWSL bool
 	// LocalProxyPort adds a mixed (HTTP + SOCKS) proxy on 127.0.0.1; 0 is off.
 	LocalProxyPort int
 	// NoTUN leaves the TUN out: the development mode that needs no admin
@@ -247,6 +262,26 @@ func Build(in Input) ([]byte, error) {
 	}
 	cfg["outbounds"] = outbounds
 
+	// DNS rules that depend on the input.
+	dns := cfg["dns"].(map[string]any)
+	var dnsRules []any
+	for _, item := range dns["rules"].([]any) {
+		r := item.(map[string]any)
+		switch marker(r) {
+		case "wsl":
+			if !in.RouteWSL || in.NoTUN {
+				continue
+			}
+		case "wsl-host":
+			if !in.RouteWSL || in.NoTUN {
+				continue
+			}
+			r["process_path_regex"] = []any{WSLHostRegex}
+		}
+		dnsRules = append(dnsRules, r)
+	}
+	dns["rules"] = dnsRules
+
 	// Route rules that depend on the input.
 	route := cfg["route"].(map[string]any)
 	rules := gateRules
@@ -276,6 +311,15 @@ func Build(in Input) ([]byte, error) {
 			if in.NoTUN {
 				continue // it is about the TUN's connections and names its inbound
 			}
+		case "wsl":
+			if !in.RouteWSL || in.NoTUN {
+				continue
+			}
+		case "wsl-host":
+			if !in.RouteWSL || in.NoTUN {
+				continue
+			}
+			r["process_path_regex"] = []any{WSLHostRegex}
 		}
 		rules = append(rules, r)
 	}

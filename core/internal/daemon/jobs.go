@@ -434,9 +434,10 @@ func (d *Daemon) rulesCheck(c rpcCall) (any, *proto.Error, bool) {
 	// the auto lists are asked of the engine's own matcher.
 	set := rules.Set{VPN: cloneList(d.rules.VPN), Direct: cloneList(d.rules.Direct)}
 	global := d.prof.Mode == proto.ModeGlobal
+	routeWSL := d.st.Settings.RouteWSL
 	exe, dir := d.opts.Paths.Engine(boxName), d.opts.Paths.RulesDir()
 	go func() {
-		c.reply <- rpcReply{result: checkTarget(set, global, kind, value, func(tag, target string) bool {
+		c.reply <- rpcReply{result: checkTarget(set, global, routeWSL, kind, value, func(tag, target string) bool {
 			hit, err := confgen.MatchAutoList(context.Background(), exe, confgen.AutoListFile(dir, tag), target)
 			if err != nil {
 				d.opts.Logf("matching %s: %v", tag, err)
@@ -468,7 +469,7 @@ var kindTitle = map[string]string{
 // checkTarget walks the route rules in the order the engine applies them and
 // says where a program, a site or an address will go. inAuto asks whether a
 // site or an address is in one of the auto lists.
-func checkTarget(set rules.Set, global bool, kind, value string, inAuto func(tag, target string) bool) proto.RulesCheckResult {
+func checkTarget(set rules.Set, global, routeWSL bool, kind, value string, inAuto func(tag, target string) bool) proto.RulesCheckResult {
 	direct := func(why string) proto.RulesCheckResult {
 		return proto.RulesCheckResult{Route: proto.ListDirect, Because: why}
 	}
@@ -497,6 +498,9 @@ func checkTarget(set rules.Set, global bool, kind, value string, inAuto func(tag
 		return vpn(fmt.Sprintf("В списке «через VPN»: %s %s.", kindTitle[rk], rule))
 	}
 	if kind == proto.KindProcess {
+		if routeWSL && confgen.IsWSLHost(value) {
+			return vpn("Включён проброс WSL через VPN (настройка в разделе «Настройки» → «Сеть»).")
+		}
 		return direct("Программы нет в списках. Её соединения идут по спискам сайтов, остальное — напрямую.")
 	}
 	if !strings.Contains(bare, "/") {

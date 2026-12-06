@@ -515,12 +515,13 @@ func TestSettingsArePersistedAndRebuildTheConfig(t *testing.T) {
 	}
 
 	// One that is part of the config: rebuilt and restarted.
-	r.call(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"localProxyPort": 2080, "ipv6": "block"}}, nil)
+	r.call(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"localProxyPort": 2080, "ipv6": "block", "routeWsl": false}}, nil)
 	r.waitPhase(proto.PhaseStarting)
 	r.waitPhase(proto.PhaseOn)
 	cfg, _ := os.ReadFile(paths.RunConfig())
 	if testjson.Get(testjson.Find(cfg, "inbounds", "type", "mixed"), "listen_port") != "2080" ||
-		testjson.Get(testjson.Find(cfg, "inbounds", "type", "tun"), "address") != `["172.19.0.1/30"]` {
+		testjson.Get(testjson.Find(cfg, "inbounds", "type", "tun"), "address") != `["172.19.0.1/30"]` ||
+		strings.Contains(string(cfg), "wslhost") {
 		t.Errorf("конфиг после смены настроек: %s", testjson.Get(cfg, "inbounds"))
 	}
 	if r.engine().PID == pid {
@@ -529,7 +530,7 @@ func TestSettingsArePersistedAndRebuildTheConfig(t *testing.T) {
 
 	r.shutdown()
 	r = startRig(t, paths, "ok")
-	if s := r.last.Settings; s.LocalProxyPort != 2080 || s.IPv6 != "block" || s.Notify != "all" || s.Guard {
+	if s := r.last.Settings; s.LocalProxyPort != 2080 || s.IPv6 != "block" || s.Notify != "all" || s.Guard || s.RouteWSL {
 		t.Errorf("настройки после перезапуска службы: %+v", s)
 	}
 }
@@ -641,7 +642,9 @@ func TestLegacyImport(t *testing.T) {
 	var got proto.RulesGetResult
 	r.call(proto.MethodRulesGet, nil, &got)
 	// The old lists come with what the built-in ones have gained since.
-	if strings.Join(got.VPN.Processes, " ") != "MyGame.exe" || strings.Join(got.VPN.Suffixes, " ") != "blocked.example.com" ||
+	if !contains(got.VPN.Processes, "MyGame.exe") || !contains(got.VPN.Processes, "Antigravity.exe") ||
+		!contains(got.VPN.Processes, "language_server.exe") ||
+		!contains(got.VPN.Suffixes, "blocked.example.com") || !contains(got.VPN.Suffixes, "daily-cloudcode-pa.googleapis.com") ||
 		strings.Join(got.Direct.IPs, " ") != "203.0.113.0/24" || strings.Join(got.Direct.Processes, " ") != "ExitLag.exe exitlag.exe" {
 		t.Errorf("правила после переноса: vpn=%+v direct=%+v", got.VPN, got.Direct)
 	}
@@ -729,34 +732,37 @@ func TestCheckTarget(t *testing.T) {
 	auto := func(tag, target string) bool { return tag == "itdog-inside" && target == "blocked.example.net" }
 
 	cases := []struct {
-		global        bool
+		global, wsl   bool
 		target, route string
 		because       string
 	}{
-		{false, "Discord.exe", "vpn", "через VPN"},
-		{false, "cdn.discord.com", "vpn", "discord.com"},
-		{false, "steam.exe", "direct", "напрямую"},
-		{false, "notepad.exe", "direct", "нет в списках"},
-		{false, "blocked.example.net", "vpn", "автосписке"},
-		{false, "plain.example.net", "direct", "Нет ни в одном списке"},
-		{false, "192.168.1.1", "direct", "локальной сети"},
-		{false, "203.0.113.7", "direct", "203.0.113.0/24"},
+		{false, true, "Discord.exe", "vpn", "через VPN"},
+		{false, true, "cdn.discord.com", "vpn", "discord.com"},
+		{false, true, "steam.exe", "direct", "напрямую"},
+		{false, true, "notepad.exe", "direct", "нет в списках"},
+		{false, true, "wsl.exe", "vpn", "WSL"},
+		{false, true, "ubuntu.exe", "vpn", "WSL"},
+		{false, false, "ubuntu.exe", "direct", "нет в списках"},
+		{false, true, "blocked.example.net", "vpn", "автосписке"},
+		{false, true, "plain.example.net", "direct", "Нет ни в одном списке"},
+		{false, true, "192.168.1.1", "direct", "локальной сети"},
+		{false, true, "203.0.113.7", "direct", "203.0.113.0/24"},
 		// "All traffic" sends the rest to the VPN, but the direct list and
 		// the local network still win.
-		{true, "notepad.exe", "vpn", "Весь трафик"},
-		{true, "plain.example.net", "vpn", "Весь трафик"},
-		{true, "steam.exe", "direct", "напрямую"},
-		{true, "a.steamcontent.com", "direct", "steamcontent.com"},
-		{true, "10.0.0.5", "direct", "локальной сети"},
+		{true, true, "notepad.exe", "vpn", "Весь трафик"},
+		{true, true, "plain.example.net", "vpn", "Весь трафик"},
+		{true, true, "steam.exe", "direct", "напрямую"},
+		{true, true, "a.steamcontent.com", "direct", "steamcontent.com"},
+		{true, true, "10.0.0.5", "direct", "локальной сети"},
 	}
 	for _, c := range cases {
 		kind, value, err := rules.Normalize("", c.target)
 		if err != nil {
 			t.Fatalf("%s: %v", c.target, err)
 		}
-		got := checkTarget(set, c.global, kind, value, auto)
+		got := checkTarget(set, c.global, c.wsl, kind, value, auto)
 		if got.Route != c.route || !strings.Contains(got.Because, c.because) {
-			t.Errorf("%s (весь трафик: %v): %+v, жду %s и слова «%s»", c.target, c.global, got, c.route, c.because)
+			t.Errorf("%s (весь трафик: %v, wsl: %v): %+v, жду %s и слова «%s»", c.target, c.global, c.wsl, got, c.route, c.because)
 		}
 	}
 }

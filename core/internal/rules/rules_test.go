@@ -157,6 +157,8 @@ func TestEnsureStartsFromBuiltInLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Contains(s.VPN.Processes, "Discord.exe") || !slices.Contains(s.VPN.Suffixes, "discord.com") ||
+		!slices.Contains(s.VPN.Processes, "Antigravity.exe") || !slices.Contains(s.VPN.Processes, "language_server.exe") ||
+		!slices.Contains(s.VPN.Suffixes, "daily-cloudcode-pa.googleapis.com") ||
 		!slices.Contains(s.Direct.Processes, "steam.exe") {
 		t.Fatalf("встроенные списки: %+v", s)
 	}
@@ -196,8 +198,8 @@ func TestAdditionsReachAnOldInstallOnce(t *testing.T) {
 	// mark of what it has taken.
 	dir := t.TempDir() + "/rules"
 	old := Set{}
-	old.Direct.Processes = []string{"steam.exe"}
-	old.VPN.Processes = []string{"exitlag.exe"} // the user wants this one through the VPN
+	old.Direct.Processes = []string{"steam.exe", "Antigravity.exe"} // user put Antigravity direct
+	old.VPN.Processes = []string{"exitlag.exe"}                     // the user wants this one through the VPN
 	if err := Save(dir, old); err != nil {
 		t.Fatal(err)
 	}
@@ -205,12 +207,17 @@ func TestAdditionsReachAnOldInstallOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(s.Direct.Processes, " ") != "ExitLag.exe steam.exe" || strings.Join(s.VPN.Processes, " ") != "exitlag.exe" {
-		t.Fatalf("после обновления: direct=%v vpn=%v", s.Direct.Processes, s.VPN.Processes)
+	if strings.Join(s.Direct.Processes, " ") != "Antigravity.exe ExitLag.exe steam.exe" {
+		t.Fatalf("после обновления direct=%v", s.Direct.Processes)
+	}
+	if !slices.Contains(s.VPN.Processes, "exitlag.exe") || slices.Contains(s.VPN.Processes, "Antigravity.exe") ||
+		!slices.Contains(s.VPN.Processes, "language_server.exe") || !slices.Contains(s.VPN.Suffixes, "daily-cloudcode-pa.googleapis.com") {
+		t.Fatalf("после обновления vpn=%+v", s.VPN)
 	}
 
-	// The user removes it: the next start does not bring it back.
+	// The user removes added entries: the next start does not bring them back.
 	s.Direct.Processes = []string{"steam.exe"}
+	s.VPN.Processes = []string{"exitlag.exe"}
 	if err := Save(dir, s); err != nil {
 		t.Fatal(err)
 	}
@@ -218,8 +225,29 @@ func TestAdditionsReachAnOldInstallOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(again.Direct.Processes, " ") != "steam.exe" {
-		t.Errorf("удалённое вернулось: %v", again.Direct.Processes)
+	if strings.Join(again.Direct.Processes, " ") != "steam.exe" || strings.Join(again.VPN.Processes, " ") != "exitlag.exe" {
+		t.Errorf("удалённое вернулось: direct=%v vpn=%v", again.Direct.Processes, again.VPN.Processes)
+	}
+
+	// An install that already took the earlier additions (ExitLag) and removed
+	// them receives only the newer ones (Antigravity).
+	mid := t.TempDir() + "/rules"
+	midSet := Set{}
+	midSet.Direct.Processes = []string{"steam.exe"}
+	if err := Save(mid, midSet); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mid+"/"+additionsFile, []byte("{\"taken\":2}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := Ensure(mid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(upgraded.Direct.Processes, " ") != "steam.exe" ||
+		!slices.Contains(upgraded.VPN.Processes, "Antigravity.exe") ||
+		!slices.Contains(upgraded.VPN.Processes, "language_server.exe") {
+		t.Errorf("после обновления с taken=2: direct=%v vpn=%v", upgraded.Direct.Processes, upgraded.VPN.Processes)
 	}
 
 	// A fresh install has them already and takes nothing on top later.
@@ -228,8 +256,9 @@ func TestAdditionsReachAnOldInstallOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if readTaken(fresh) != len(additions) || !slices.Contains(first.Direct.Processes, "ExitLag.exe") {
-		t.Errorf("новая установка: взято %d из %d, direct=%v", readTaken(fresh), len(additions), first.Direct.Processes)
+	if readTaken(fresh) != len(additions) || !slices.Contains(first.Direct.Processes, "ExitLag.exe") ||
+		!slices.Contains(first.VPN.Processes, "Antigravity.exe") || !slices.Contains(first.VPN.Processes, "language_server.exe") {
+		t.Errorf("новая установка: взято %d из %d, direct=%v vpn=%v", readTaken(fresh), len(additions), first.Direct.Processes, first.VPN.Processes)
 	}
 }
 

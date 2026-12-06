@@ -77,6 +77,7 @@ func base(t *testing.T, useXray bool, only ...string) (Input, []xray.Server) {
 		Mode:        proto.ModeRule,
 		IPv6:        "tunnel",
 		StrictRoute: true,
+		RouteWSL:    true,
 		XrayMatch:   testXrayMatch,
 		SelfMatch:   testSelfMatch,
 		SelfHosts:   []string{"ip-api.com"},
@@ -148,6 +149,7 @@ func goldenCases(t *testing.T) []goldenCase {
 	v4only, _ := base(t, false, "t-DE")
 	v4only.IPv6 = "block"
 	v4only.StrictRoute = false
+	v4only.RouteWSL = false
 
 	withGate, gateXray := base(t, true, "t-DE", "t-LV")
 	withGate.Gate = &Gate{Port: 2090, Password: "made-up-gate-secret"}
@@ -270,12 +272,13 @@ func TestBuildKeepsThePromises(t *testing.T) {
 	if strings.Contains(string(raw), `"process_name"`) || !strings.Contains(testjson.Get(raw, "route.rules"), "Strelka") {
 		t.Errorf("правило для xray должно быть по полному пути: %s", testjson.Get(raw, "route.rules"))
 	}
-	// Order matters: LAN and the direct list win over "all traffic".
+	// Order matters: LAN and the direct list win over "all traffic", and
+	// the WSL rules sit after the VPN list so direct always wins over them.
 	order := testjson.Get(raw, "route.rules")
-	private, direct, glob, vpn := strings.Index(order, "ip_is_private"), strings.LastIndex(order, `"rule_set":"direct"`),
-		strings.Index(order, "clash_mode"), strings.Index(order, `"rule_set":"vpn"`)
-	if !(private >= 0 && private < direct && direct < glob && glob < vpn) {
-		t.Errorf("порядок правил: private=%d direct=%d global=%d vpn=%d", private, direct, glob, vpn)
+	private, direct, glob, vpn, wsl := strings.Index(order, "ip_is_private"), strings.LastIndex(order, `"rule_set":"direct"`),
+		strings.Index(order, "clash_mode"), strings.Index(order, `"rule_set":"vpn"`), strings.Index(order, `"invert":true,"process_path_regex":[".+"]`)
+	if !(private >= 0 && private < direct && direct < glob && glob < vpn && vpn < wsl) {
+		t.Errorf("порядок правил: private=%d direct=%d global=%d vpn=%d wsl=%d", private, direct, glob, vpn, wsl)
 	}
 
 	// A selection that is gone falls back to the first server instead of
@@ -323,6 +326,7 @@ func TestBuildVariants(t *testing.T) {
 	in, _ := base(t, false, "t-DE")
 	in.IPv6 = "block"
 	in.StrictRoute = false
+	in.RouteWSL = false
 	in.XrayMatch = ""
 	raw, _ := Build(in)
 	tun := testjson.Find(raw, "inbounds", "type", "tun")
@@ -331,6 +335,9 @@ func TestBuildVariants(t *testing.T) {
 	}
 	if strings.Contains(testjson.Get(raw, "route.rules"), "xray") {
 		t.Error("без Xray правило для него не нужно")
+	}
+	if strings.Contains(string(raw), "wslhost") || strings.Contains(string(raw), `".+"`) {
+		t.Error("с выключенным RouteWSL правил для WSL быть не должно")
 	}
 
 	in.LocalProxyPort = 2080
@@ -364,6 +371,25 @@ func TestExactPath(t *testing.T) {
 	}
 	if (runtime.GOOS == "windows") != strings.HasPrefix(re, "(?i)") {
 		t.Errorf("регистр игнорируется только на Windows: %s", re)
+	}
+}
+
+func TestIsWSLHost(t *testing.T) {
+	for _, yes := range []string{
+		"wsl.exe", "WSL.EXE", `C:\Program Files\WSL\wslhost.exe`, `C:\Program Files\WSL\wslrelay.exe`,
+		`C:\Program Files\WSL\wslservice.exe`, "ubuntu.exe", "Ubuntu2404.exe", "vmmemWSL", "vmmem",
+	} {
+		if !IsWSLHost(yes) {
+			t.Errorf("IsWSLHost(%q) = false, ожидал true", yes)
+		}
+	}
+	for _, no := range []string{
+		"", ":System", ":System Idle Process", `C:\Windows\System32\svchost.exe`,
+		`C:\Program Files\App\mywsl.exe`, "chrome.exe", "Antigravity.exe",
+	} {
+		if IsWSLHost(no) {
+			t.Errorf("IsWSLHost(%q) = true, ожидал false", no)
+		}
 	}
 }
 

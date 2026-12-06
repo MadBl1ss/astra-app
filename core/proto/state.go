@@ -304,6 +304,9 @@ type Settings struct {
 	// Rating: while the VPN works, a few servers are pinged every so often
 	// to keep their rating fresh.
 	Rating bool `json:"rating"`
+	// RouteWSL routes WSL traffic (including WSL2 NAT packets entering the
+	// TUN without a Windows socket owner) through the VPN in Smart mode.
+	RouteWSL bool `json:"routeWsl"`
 }
 
 // DefaultSettings are the values of a fresh install.
@@ -321,6 +324,7 @@ func DefaultSettings() Settings {
 		LocalProxyPort:  0,
 		StartOnBoot:     true,
 		Rating:          true,
+		RouteWSL:        true,
 	}
 }
 
