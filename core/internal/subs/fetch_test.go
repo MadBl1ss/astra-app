@@ -26,7 +26,8 @@ func TestFetchSendsDeviceHeadersAndReadsMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seen.Get("x-hwid") != "abcdef0123456789" || seen.Get("User-Agent") != "sing-box" || seen.Get("x-device-os") == "" {
+	if seen.Get("x-hwid") != "abcdef0123456789" || seen.Get("User-Agent") != "sing-box" ||
+		seen.Get("x-device-os") == "" || seen.Get("x-ver-os") == "" {
 		t.Errorf("заголовки запроса: %v", seen)
 	}
 	if len(got.Links) != 2 || !strings.HasPrefix(got.Links[1], "trojan://") {
@@ -47,16 +48,28 @@ func TestFetchErrorsAreWordedForTheUser(t *testing.T) {
 		"лимит устройств": func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("x-hwid-max-devices-reached", "true")
 		},
+		"лимит устройств с 403": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("x-hwid-max-devices-reached", "true")
+			w.WriteHeader(http.StatusForbidden)
+		},
 		"не принял это устройство": func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("x-hwid-not-supported", "true")
+		},
+		"зашифровал содержимое": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("encrypt-tag", "QUJDREVG")
+			fmt.Fprint(w, "ciphertext")
 		},
 	}
 	for want, h := range cases {
 		srv := httptest.NewServer(h)
 		_, err := Fetch(context.Background(), srv.Client(), srv.URL, "x")
 		srv.Close()
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("ожидал ошибку со словами %q, получил %v", want, err)
+		expected := want
+		if want == "лимит устройств с 403" {
+			expected = "лимит устройств"
+		}
+		if err == nil || !strings.Contains(err.Error(), expected) {
+			t.Errorf("%s: ожидал ошибку со словами %q, получил %v", want, expected, err)
 		}
 	}
 
@@ -68,14 +81,22 @@ func TestFetchErrorsAreWordedForTheUser(t *testing.T) {
 }
 
 func TestSplitLinksPlainAndBase64(t *testing.T) {
-	plain := "# comment\nvless://id@a.example.com:443#A\n\nss://x@b.example.com:1#B\n"
+	plain := "\uFEFF# comment\n#support-url: https://t.me/example_bot\n#profile-title: base64:" +
+		base64.StdEncoding.EncodeToString([]byte("Из тела")) +
+		"\nvless://id@a.example.com:443#A\n\nss://x@b.example.com:1#B\n"
 	for name, body := range map[string]string{
-		"текст":               plain,
-		"base64":              base64.StdEncoding.EncodeToString([]byte(plain)),
-		"base64 без паддинга": base64.RawStdEncoding.EncodeToString([]byte(plain)),
+		"текст":                       plain,
+		"base64":                      base64.StdEncoding.EncodeToString([]byte(plain)),
+		"base64 без паддинга":         base64.RawStdEncoding.EncodeToString([]byte(plain)),
+		"base64 url-safe":             base64.URLEncoding.EncodeToString([]byte(plain)),
+		"base64 url-safe без паддинга": base64.RawURLEncoding.EncodeToString([]byte(plain)),
 	} {
-		if got := SplitLinks(body); len(got) != 2 {
+		got, title, _ := splitLinksAndMeta(body)
+		if len(got) != 2 {
 			t.Errorf("%s: ссылок %d, ожидал 2: %v", name, len(got), got)
+		}
+		if title != "Из тела" {
+			t.Errorf("%s: profile-title из тела = %q", name, title)
 		}
 	}
 }
@@ -143,8 +164,82 @@ func TestFetchGivesUpOnConfigsWithAClearReason(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "готовые настройки") {
 		t.Errorf("ошибка: %v", err)
 	}
-	if n != 2 {
-		t.Errorf("запросов %d, а нужно два: обычный и как v2rayN", n)
+	if n != len(fetchAgents) {
+		t.Errorf("запросов %d, а нужно %d: %v", n, len(fetchAgents), fetchAgents)
+	}
+}
+
+func TestFetchFallsBackToHappOnPanelRestrictions(t *testing.T) {
+	const realLink = "vless://11111111-1111-4111-8111-111111111111@de.example.com:443?security=tls#DE\n"
+	cases := map[string]http.HandlerFunc{
+		"403 для sing-box и v2rayN": func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.UserAgent(), "Happ/") {
+				fmt.Fprint(w, realLink)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+		},
+		"заглушка 0.0.0.0:1 для sing-box": func(w http.ResponseWriter, r *http.Request) {
+			if r.UserAgent() == "sing-box" {
+				fmt.Fprint(w, "vless://00000000-0000-0000-0000-000000000000@0.0.0.0:1#App%20not%20supported\n")
+				return
+			}
+			fmt.Fprint(w, realLink)
+		},
+		"Clash YAML для sing-box": func(w http.ResponseWriter, r *http.Request) {
+			if r.UserAgent() == "sing-box" {
+				fmt.Fprint(w, "mixed-port: 7890\nproxies:\n  - name: DE\n    type: vless\n")
+				return
+			}
+			fmt.Fprint(w, realLink)
+		},
+		"x-hwid-not-supported только для sing-box": func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasPrefix(r.UserAgent(), "Happ/") {
+				w.Header().Set("x-hwid-not-supported", "true")
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, realLink)
+		},
+	}
+	for name, h := range cases {
+		var hwids []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Sec-Fetch-Mode") == "" {
+				hwids = append(hwids, r.Header.Get("x-hwid"))
+			}
+			h(w, r)
+		}))
+		got, err := Fetch(context.Background(), srv.Client(), srv.URL, "abcdef0123456789")
+		srv.Close()
+		if err != nil || len(got.Links) != 1 {
+			t.Errorf("%s: got=%+v err=%v", name, got, err)
+		}
+		for _, hw := range hwids {
+			if hw != "abcdef0123456789" {
+				t.Errorf("%s: сменился x-hwid: %v", name, hwids)
+			}
+		}
+	}
+}
+
+func TestFetchWithFallbackUsesBackupURL(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer primary.Close()
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-hwid") != "abcdef0123456789" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, "trojan://pw@de.example.com:443#DE\n")
+	}))
+	defer backup.Close()
+
+	got, err := FetchWithFallback(context.Background(), primary.Client(), primary.URL, backup.URL, "abcdef0123456789")
+	if err != nil || len(got.Links) != 1 || !strings.HasPrefix(got.Links[0], "trojan://") {
+		t.Fatalf("fallback-url не сработал: %+v, %v", got, err)
 	}
 }
 

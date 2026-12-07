@@ -34,8 +34,9 @@ type Sub struct {
 	// not rename its servers, or the selection and the favourites would be
 	// lost. Empty only for a lone unnamed subscription carried over from the
 	// old Strelka, which never had one.
-	Prefix string `json:"prefix"`
-	URL    string `json:"url"`
+	Prefix      string `json:"prefix"`
+	URL         string `json:"url"`
+	FallbackURL string `json:"fallbackUrl,omitempty"`
 
 	UpdatedAt *time.Time `json:"updatedAt,omitempty"` // the last successful download
 	TriedAt   *time.Time `json:"triedAt,omitempty"`   // the last attempt, good or bad
@@ -205,10 +206,11 @@ func (p *Profile) AddLegacySub(rawURL, prefix string) (*Sub, error) {
 }
 
 func (p *Profile) addSub(rawURL, name, prefix string, exactPrefix bool) (*Sub, error) {
-	clean, wrapName, err := CleanURL(rawURL)
+	u, err := subs.Unwrap(rawURL)
 	if err != nil {
-		return nil, err
+		return nil, invalid("%s", err.Error())
 	}
+	clean, wrapName := u.URL, u.Name
 	for _, s := range p.Subs {
 		if s.URL == clean {
 			return nil, ErrExists
@@ -216,7 +218,7 @@ func (p *Profile) addSub(rawURL, name, prefix string, exactPrefix bool) (*Sub, e
 	}
 	id := fmt.Sprintf("s%d", p.NextSub)
 	p.NextSub++
-	sub := Sub{ID: id, Name: name, Prefix: prefix, URL: clean}
+	sub := Sub{ID: id, Name: name, Prefix: prefix, URL: clean, FallbackURL: u.FallbackURL}
 	if sub.Name == "" {
 		// The wrapper's name beats the host, and the panel's own title
 		// still beats both: the user chose neither.
@@ -242,10 +244,11 @@ func (p *Profile) MoveSub(id, rawURL string) error {
 	if sub == nil {
 		return ErrNotFound
 	}
-	clean, _, err := CleanURL(rawURL)
+	u, err := subs.Unwrap(rawURL)
 	if err != nil {
-		return err
+		return invalid("%s", err.Error())
 	}
+	clean := u.URL
 	for _, s := range p.Subs {
 		if s.ID != id && s.URL == clean {
 			return ErrExists
@@ -256,6 +259,9 @@ func (p *Profile) MoveSub(id, rawURL string) error {
 		sub.Name = u.Hostname()
 	}
 	sub.URL = clean
+	if u.FallbackURL != "" {
+		sub.FallbackURL = u.FallbackURL
+	}
 	return nil
 }
 
@@ -376,10 +382,17 @@ func (p *Profile) FetchFailed(id string, err error, now time.Time) {
 	}
 }
 
-// AddLink adds a single server by its share link.
+// AddLink adds a single server by its share link, peeling app wrappers such
+// as happ://add/vless://… or incy://add/vless://… when present. Spaces are
+// allowed in the display name after "#".
 func (p *Profile) AddLink(link string, useXray bool) (*Server, error) {
-	link = strings.TrimSpace(link)
-	if !strings.Contains(link, "://") || strings.ContainsAny(link, " \n\t") {
+	if unwrapped, ok := subs.UnwrapServer(link); ok {
+		link = unwrapped
+	} else {
+		link = strings.TrimSpace(link)
+	}
+	base, _, _ := strings.Cut(link, "#")
+	if !strings.Contains(base, "://") || strings.ContainsAny(base, " \n\r\t") {
 		return nil, invalid("Это не похоже на ссылку сервера. Она начинается с vless://, trojan://, ss:// или hysteria2://.")
 	}
 	used := subs.ReservedTags()

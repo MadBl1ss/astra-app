@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // FetchTimeout bounds one subscription download.
@@ -31,10 +32,12 @@ type Fetched struct {
 	MovedTo string
 }
 
-// listAgent is the User-Agent of the second try when a panel answered
-// "sing-box" with a whole sing-box config instead of the link list
-// (Remnawave does, when the provider set it so). Panels serve v2rayN the
-// plain list: it is the client their bots name next to the app link.
+// fetchAgents are tried in order when a panel answers with a whole client
+// config (JSON/YAML), 403/404, unsupported-device header, or only stub
+// servers. Every try sends the same x-hwid so the panel still counts one
+// device.
+var fetchAgents = []string{"sing-box", "v2rayN/7.13.8", "Happ/3.13.0"}
+
 const listAgent = "v2rayN/7.13.8"
 
 // UserInfo is the subscription-userinfo header. A nil field means the panel
@@ -54,20 +57,57 @@ func deviceOS() string {
 }
 
 // Fetch downloads one subscription and returns its share links.
+func Fetch(ctx context.Context, hc *http.Client, subURL, hwid string) (Fetched, error) {
+	return FetchWithFallback(ctx, hc, subURL, "", hwid)
+}
+
+// FetchWithFallback downloads subURL and falls back to fallbackURL (from
+// Happ's "#Name?fallback-url=…") when the primary address fails with a
+// network error, timeout, or 5xx status.
 //
 // Remnawave panels with a device limit answer a request without x-hwid with
 // a stub server named "App not supported", so every request carries this
-// machine's id. The same headers are what Happ or v2RayTun would send.
+// machine's id and OS metadata. The same headers are what Happ or v2RayTun
+// would send.
 //
-// Three detours, each taken once: a redirect to an app link is unwrapped
-// and followed; a whole client config in place of the list is asked for
-// again as v2rayN, with the same device headers, so the panel still sees
-// the same device; and an address that turns out to be a web page (or a
-// short link to one, which answers apps with 404) is opened as a browser
-// would, and the subscription is taken from the page's app buttons.
+// Detours taken as needed: a redirect to an app link is unwrapped and
+// followed; an address that turns out to be a web page (or a short link to
+// one, which answers apps with 404) is opened as a browser would, and the
+// subscription is taken from the page's app buttons; a whole client config,
+// 403/404, unsupported-client header, or stub-only list is asked for again
+// under fallback User-Agents with the same device headers.
 //
 // Errors are Russian texts: they end up in the subscription's "error" field.
-func Fetch(ctx context.Context, hc *http.Client, subURL, hwid string) (Fetched, error) {
+func FetchWithFallback(ctx context.Context, hc *http.Client, subURL, fallbackURL, hwid string) (Fetched, error) {
+	out, err := fetchOne(ctx, hc, subURL, hwid)
+	if err == nil || fallbackURL == "" || fallbackURL == subURL || !shouldTryFallbackURL(err) {
+		return out, err
+	}
+	fb, fberr := fetchOne(ctx, hc, fallbackURL, hwid)
+	if fberr == nil {
+		return fb, nil
+	}
+	return out, err
+}
+
+func shouldTryFallbackURL(err error) bool {
+	var st *statusError
+	if errors.As(err, &st) {
+		return st.code >= 500
+	}
+	// Network errors and timeouts justify trying the backup mirror; client
+	// refusals (encrypted, device limit, bad link) do not.
+	var enc *EncryptedError
+	if errors.As(err, &enc) {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "не удалось связаться") ||
+		strings.Contains(msg, "не ответил вовремя") ||
+		strings.Contains(msg, "оборвался")
+}
+
+func fetchOne(ctx context.Context, hc *http.Client, subURL, hwid string) (Fetched, error) {
 	var out Fetched
 	if hc == nil {
 		hc = http.DefaultClient
@@ -76,22 +116,55 @@ func Fetch(ctx context.Context, hc *http.Client, subURL, hwid string) (Fetched, 
 	defer cancel()
 	hc = stopAtApps(hc)
 
-	addr, agent, pageTried := subURL, "sing-box", false
+	addr, agentIdx, pageTried := subURL, 0, false
+	var encErr error
+	var lastReply *reply
 	for {
-		r, err := get(ctx, hc, addr, agent, hwid)
-		if !pageTried && addr == subURL && mayBePage(r, err) {
+		r, err := get(ctx, hc, addr, fetchAgents[agentIdx], hwid)
+		if !pageTried && addr == subURL && agentIdx == 0 && mayBePage(r, err) {
 			pageTried = true
 			found, perr := fromWebPage(ctx, hc, subURL)
 			if perr == nil {
-				addr, agent, out.MovedTo = found, "sing-box", found
+				addr, agentIdx, out.MovedTo = found, 0, found
+				encErr, lastReply = nil, nil
 				continue
 			}
-			// A plain 404 is most likely a mistyped link: its own text is
-			// the better answer. A page with nothing on it gets the page's.
-			if err == nil {
-				err = perr
+			var enc *EncryptedError
+			if errors.As(perr, &enc) || strings.Contains(perr.Error(), "зашифрованной") {
+				encErr = perr
 			}
 		}
+
+		if err == nil && r.appLink != "" {
+			u, uerr := Unwrap(r.appLink)
+			if uerr != nil || out.MovedTo != "" {
+				return out, appLinkError(uerr)
+			}
+			addr, agentIdx, out.MovedTo = u.URL, 0, u.URL
+			encErr, lastReply = nil, nil
+			continue
+		}
+
+		if err == nil && !r.config && !r.page && !r.encryptedBody {
+			if hasUsableLink(r.links) {
+				out.Links, out.Title, out.Info = r.links, r.title, r.info
+				return out, nil
+			}
+			// Keep the first stub/empty reply so metadata and stub errors
+			// are preserved if fallback agents also bring nothing usable.
+			cp := r
+			lastReply = &cp
+		}
+
+		if r.encryptedBody && encErr == nil {
+			encErr = errors.New("провайдер зашифровал содержимое подписки для приложения Happ — попроси у него обычную ссылку подписки (например, для v2rayN)")
+		}
+
+		if agentIdx+1 < len(fetchAgents) && shouldRetryAgent(r, err) {
+			agentIdx++
+			continue
+		}
+
 		var st *statusError
 		if errors.As(err, &st) && out.MovedTo != "" && (st.code == http.StatusNotFound || st.code == http.StatusForbidden) {
 			// The page or the redirect worked, so the address is real. Panels
@@ -99,25 +172,73 @@ func Fetch(ctx context.Context, hc *http.Client, subURL, hwid string) (Fetched, 
 			return out, fmt.Errorf("%w; так бывает, когда лимит устройств подписки уже занят — удали старое устройство в боте провайдера", err)
 		}
 		if err != nil {
+			if encErr != nil && (errors.As(err, &st) && (st.code == http.StatusNotFound || st.code == http.StatusForbidden)) {
+				return out, encErr
+			}
 			return out, err
 		}
-		switch {
-		case r.appLink != "":
-			u, err := Unwrap(r.appLink)
-			if err != nil || out.MovedTo != "" {
-				return out, appLinkError(err)
-			}
-			addr, out.MovedTo = u.URL, u.URL
-			continue
-		case r.config && agent != listAgent:
-			agent = listAgent
-			continue
-		case r.config:
+		if r.encryptedBody {
+			return out, encErr
+		}
+		if r.config {
 			return out, errors.New("сервер подписки прислал готовые настройки другого приложения, а не список серверов")
 		}
-		out.Links, out.Title, out.Info = r.links, r.title, r.info
+		if r.page {
+			if encErr != nil {
+				return out, encErr
+			}
+			return out, errNoSubOnPage
+		}
+		if lastReply != nil {
+			out.Links, out.Title, out.Info = lastReply.links, lastReply.title, lastReply.info
+		} else {
+			out.Links, out.Title, out.Info = r.links, r.title, r.info
+		}
 		return out, nil
 	}
+}
+
+// shouldRetryAgent reports whether another User-Agent may get a usable list
+// from the same panel (response rules, JSON/YAML config, stub server).
+func shouldRetryAgent(r reply, err error) bool {
+	if r.hwidUnsupported {
+		return true
+	}
+	if err != nil {
+		var st *statusError
+		return errors.As(err, &st) && (st.code == http.StatusForbidden || st.code == http.StatusNotFound)
+	}
+	return r.config || r.page || r.encryptedBody || !hasUsableLink(r.links)
+}
+
+// hasUsableLink reports whether links contains at least one share link that
+// does not look like a provider stub (host 0.0.0.0 or port 0/1).
+func hasUsableLink(links []string) bool {
+	for _, ln := range links {
+		if !isStubLink(ln) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStubLink(ln string) bool {
+	base, _, _ := strings.Cut(ln, "#")
+	base, _, _ = strings.Cut(base, "?")
+	_, afterAt, ok := cutLast(base, "@")
+	if !ok {
+		return false
+	}
+	afterAt = strings.TrimSuffix(afterAt, "/")
+	if strings.HasPrefix(afterAt, "0.0.0.0:") || afterAt == "0.0.0.0" {
+		return true
+	}
+	if idx := strings.LastIndex(afterAt, ":"); idx >= 0 {
+		if p, err := strconv.Atoi(afterAt[idx+1:]); err == nil && p < 2 {
+			return true
+		}
+	}
+	return false
 }
 
 // appLinkError explains a redirect to an app link Fetch could not use.
@@ -153,10 +274,14 @@ type reply struct {
 	info  *UserInfo
 	// appLink is where a redirect pointed when it pointed at an app.
 	appLink string
-	// config: a whole client config (JSON) came instead of the list.
+	// config: a whole client config (JSON or Clash YAML) came instead of the list.
 	config bool
 	// page: an HTML page came, or a redirect without an address.
 	page bool
+	// encryptedBody: Happ AES-GCM encrypted payload (encrypt-tag header).
+	encryptedBody bool
+	// hwidUnsupported: panel answered x-hwid-not-supported: true.
+	hwidUnsupported bool
 }
 
 func get(ctx context.Context, hc *http.Client, addr, agent, hwid string) (reply, error) {
@@ -168,6 +293,7 @@ func get(ctx context.Context, hc *http.Client, addr, agent, hwid string) (reply,
 	req.Header.Set("User-Agent", agent)
 	req.Header.Set("x-hwid", hwid)
 	req.Header.Set("x-device-os", deviceOS())
+	req.Header.Set("x-ver-os", deviceOSVer())
 	// The old tray's value, kept on purpose: the panel has this device on
 	// record under it, and a renamed device is one risk too many for a slot
 	// on a device-limited plan.
@@ -188,34 +314,61 @@ func get(ctx context.Context, hc *http.Client, addr, agent, hwid string) (reply,
 		}
 		return r, nil
 	}
-	if resp.StatusCode >= 400 {
-		return r, &statusError{resp.StatusCode}
-	}
+	// Check HWID error headers before StatusCode >= 400: panels frequently
+	// pair x-hwid-max-devices-reached with HTTP 403/404/429.
 	if resp.Header.Get("x-hwid-max-devices-reached") == "true" {
 		return r, errors.New("лимит устройств исчерпан — удали старое устройство в боте провайдера")
 	}
 	if resp.Header.Get("x-hwid-not-supported") == "true" {
+		r.hwidUnsupported = true
 		return r, errors.New("провайдер не принял это устройство")
+	}
+	if resp.StatusCode >= 400 {
+		return r, &statusError{resp.StatusCode}
+	}
+	if strings.TrimSpace(resp.Header.Get("encrypt-tag")) != "" {
+		r.encryptedBody = true
+		return r, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return r, errors.New("ответ сервера подписки оборвался")
 	}
 
-	// A list is base64 or lines of links; neither starts with a bracket.
-	// A config does, and so does a page; the addresses in them must not
-	// pass for share links.
-	switch text := strings.TrimSpace(string(body)); {
+	// A list is base64 or lines of links; neither starts with a bracket or
+	// Clash YAML keys. A config or an HTML page must not pass for share links.
+	text := strings.TrimSpace(strings.TrimPrefix(string(body), "\uFEFF"))
+	switch {
 	case strings.HasPrefix(text, "{") || strings.HasPrefix(text, "["):
 		r.config = true
 	case strings.HasPrefix(text, "<"):
 		r.page = true
+	case looksLikeClashYAML(text):
+		r.config = true
 	default:
-		r.links = SplitLinks(text)
+		r.links, r.title, r.info = splitLinksAndMeta(text)
 	}
-	r.title = decodeTitle(resp.Header.Get("profile-title"))
-	r.info = ParseUserInfo(resp.Header.Get("subscription-userinfo"))
+	if h := decodeTitle(resp.Header.Get("profile-title")); h != "" {
+		r.title = h
+	}
+	if info := ParseUserInfo(resp.Header.Get("subscription-userinfo")); info != nil {
+		r.info = info
+	}
 	return r, nil
+}
+
+// looksLikeClashYAML recognizes a Clash/Mihomo YAML config so Fetch can ask
+// the panel again with a plain-list User-Agent.
+func looksLikeClashYAML(text string) bool {
+	if strings.Contains(text, "://") && !strings.Contains(text, "\nproxies:") && !strings.HasPrefix(text, "proxies:") {
+		return false
+	}
+	for _, ln := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(ln) == "proxies:" {
+			return true
+		}
+	}
+	return false
 }
 
 // stopAtApps returns a client that stops at a redirect to an app link
@@ -240,22 +393,66 @@ func stopAtApps(hc *http.Client) *http.Client {
 }
 
 // SplitLinks reads the body of a subscription: a list of share links, one
-// per line. Most providers base64 the list; some serve it as plain text.
+// per line. Most providers base64 the list (standard or URL-safe); some
+// serve it as plain text. Comment lines (#profile-title:, #support-url:, …)
+// are skipped so directives containing URLs are never mistaken for servers.
 func SplitLinks(body string) []string {
-	text := strings.TrimSpace(body)
-	if dec, err := base64.StdEncoding.DecodeString(text); err == nil {
-		text = string(dec)
-	} else if dec, err := base64.RawStdEncoding.DecodeString(text); err == nil {
-		text = string(dec)
+	links, _, _ := splitLinksAndMeta(body)
+	return links
+}
+
+func splitLinksAndMeta(body string) (links []string, title string, info *UserInfo) {
+	text := strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF"))
+	if !strings.Contains(text, "://") {
+		if dec, ok := decodeSubBodyB64(text); ok {
+			text = dec
+		}
 	}
-	var links []string
-	for _, ln := range strings.Split(text, "\n") {
+	text = strings.TrimPrefix(text, "\uFEFF")
+	for _, ln := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		if strings.HasPrefix(ln, "#") {
+			// Happ and INCY panels also send profile metadata as # directives
+			// inside the subscription body.
+			k, v, ok := strings.Cut(strings.TrimPrefix(ln, "#"), ":")
+			if ok {
+				switch strings.ToLower(strings.TrimSpace(k)) {
+				case "profile-title":
+					if title == "" {
+						title = decodeTitle(v)
+					}
+				case "subscription-userinfo":
+					if info == nil {
+						info = ParseUserInfo(v)
+					}
+				}
+			}
+			continue
+		}
 		if strings.Contains(ln, "://") {
 			links = append(links, ln)
 		}
 	}
-	return links
+	return links, title, info
+}
+
+func decodeSubBodyB64(s string) (string, bool) {
+	compact := strings.NewReplacer("\r", "", "\n", "", " ", "", "\t", "").Replace(s)
+	if compact == "" {
+		return "", false
+	}
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding,
+		base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		if b, err := enc.DecodeString(compact); err == nil && utf8.Valid(b) && strings.Contains(string(b), "://") {
+			return string(b), true
+		}
+	}
+	return "", false
 }
 
 // decodeTitle reads profile-title, which panels send either plain or as

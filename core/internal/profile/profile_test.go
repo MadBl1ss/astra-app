@@ -200,6 +200,15 @@ func TestAddLinkAndRemoveServer(t *testing.T) {
 	if err != nil || s.ID != "Home" || s.Sub != "" || s.Protocol != "trojan" {
 		t.Fatalf("сервер по ссылке: %+v, %v", s, err)
 	}
+	// Spaces and percent signs in the display name, and app wrappers around a server link.
+	s2, err := p.AddLink("happ://add/vless://11111111-1111-4111-8111-111111111111@de.example.com:443?security=tls#🇩🇪 Germany 100% fast", false)
+	if err != nil || s2.Name != "🇩🇪 Germany 100% fast" || s2.Protocol != "vless" {
+		t.Fatalf("сервер в обёртке с пробелами: %+v, %v", s2, err)
+	}
+	s3, err := p.AddLink("incy://add/trojan://pw@nl.example.com:443#🇳🇱 NL Server 2", false)
+	if err != nil || s3.Name != "🇳🇱 NL Server 2" || s3.Protocol != "trojan" {
+		t.Fatalf("сервер INCY с пробелами: %+v, %v", s3, err)
+	}
 	if err := p.RemoveServer("a-DE"); !errors.As(err, &inv) {
 		t.Errorf("сервер подписки удалять нельзя: %v", err)
 	}
@@ -314,6 +323,10 @@ func TestAddSubKeepsTheAddressInsideAnAppLink(t *testing.T) {
 	}
 	if len(p.Subs) != 3 {
 		t.Errorf("подписок %d, а должно быть 3", len(p.Subs))
+	}
+	fb, err := p.AddSub("happ://add/https://main.example.com/sub/1#Основной?fallback-url=https://backup.example.com/sub/1", "")
+	if err != nil || fb.URL != "https://main.example.com/sub/1" || fb.FallbackURL != "https://backup.example.com/sub/1" || fb.Name != "Основной" {
+		t.Fatalf("happ fallback-url: %+v, %v", fb, err)
 	}
 }
 

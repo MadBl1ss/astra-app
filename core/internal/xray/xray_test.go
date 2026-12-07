@@ -10,12 +10,17 @@ import (
 
 func TestNeeds(t *testing.T) {
 	cases := map[string]bool{
-		"security=reality&type=tcp":         true,
-		"security=tls&type=xhttp":           true,
-		"security=tls&type=ws":              false,
-		"security=none&type=grpc":           false,
-		"encryption=mlkem768x25519plus.x":   true,
-		"security=tls&type=tcp&encryption=": false,
+		"security=reality&type=tcp":                 true,
+		"security=tls&type=xhttp":                   true,
+		"security=tls&type=kcp":                     true,
+		"security=tls&type=tcp&headerType=http":     true,
+		"security=tls&type=tcp&fm=%7B%7D":           true,
+		"security=reality&type=h2":                  false,
+		"security=reality&type=http":                false,
+		"security=tls&type=ws":                      false,
+		"security=none&type=grpc":                   false,
+		"encryption=mlkem768x25519plus.x":           true,
+		"security=tls&type=tcp&encryption=":         false,
 	}
 	for q, want := range cases {
 		u, _, _, _ := SplitLink("vless://id@h:443?" + q)
@@ -26,9 +31,9 @@ func TestNeeds(t *testing.T) {
 }
 
 func TestOutbound(t *testing.T) {
-	reality := "vless://uid@r.example.com:443?encryption=none&flow=xtls-rprx-vision&type=grpc&serviceName=g&security=reality&sni=a.com&fp=edge&pbk=PBK&sid=ab12&spx=%2F" +
-		`&fm=%7B%22tcp%22%3A%5B%7B%22type%22%3A%22fragment%22%7D%5D%7D#x`
-	ob, name, err := Outbound(reality)
+	realityTCP := "vless://uid@r.example.com:443?encryption=none&flow=xtls-rprx-vision&type=tcp&security=reality&sni=a.com&fp=edge&pbk=PBK&sid=ab12&spx=%2F" +
+		`&fm=%7B%22tcp%22%3A%5B%7B%22type%22%3A%22fragment%22%7D%5D%7D#DE 100% speed`
+	ob, name, err := Outbound(realityTCP)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +44,7 @@ func TestOutbound(t *testing.T) {
 		"settings.vnext.0.port":                    "443",
 		"settings.vnext.0.users.0.id":              "uid",
 		"settings.vnext.0.users.0.flow":            "xtls-rprx-vision",
-		"streamSettings.network":                   "grpc",
-		"streamSettings.grpcSettings.serviceName":  "g",
+		"streamSettings.network":                   "raw",
 		"streamSettings.security":                  "reality",
 		"streamSettings.realitySettings.publicKey": "PBK",
 		"streamSettings.realitySettings.shortId":   "ab12",
@@ -51,8 +55,36 @@ func TestOutbound(t *testing.T) {
 			t.Errorf("%s = %q, ожидал %q", path, got, want)
 		}
 	}
-	if name != "x" {
+	if name != "DE 100% speed" {
 		t.Errorf("имя %q", name)
+	}
+
+	// Non-TCP transports drop flow (Xray rejects Vision over gRPC/WS/XHTTP);
+	// gRPC authority is preserved.
+	grpc := "vless://uid@g.example.com?flow=xtls-rprx-vision&type=grpc&serviceName=g&authority=auth.example.com&security=reality&sni=a.com&pbk=PBK#g"
+	ob, _, err = Outbound(grpc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ = json.Marshal(ob)
+	if testjson.Get(b, "settings.vnext.0.port") != "443" ||
+		testjson.Get(b, "settings.vnext.0.users.0.flow") != "" ||
+		testjson.Get(b, "streamSettings.grpcSettings.authority") != "auth.example.com" {
+		t.Errorf("grpc outbound: %s", b)
+	}
+
+	// KCP transport + allowInsecure=true.
+	kcp := "vless://uid@k.example.com:443?type=kcp&seed=sec&headerType=dtls&security=tls&sni=k.example.com&allowInsecure=true#k"
+	ob, _, err = Outbound(kcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ = json.Marshal(ob)
+	if testjson.Get(b, "streamSettings.network") != "kcp" ||
+		testjson.Get(b, "streamSettings.kcpSettings.seed") != "sec" ||
+		testjson.Get(b, "streamSettings.kcpSettings.header.type") != "dtls" ||
+		testjson.Get(b, "streamSettings.tlsSettings.allowInsecure") != "true" {
+		t.Errorf("kcp outbound: %s", b)
 	}
 
 	xhttp := "vless://uid@x.example.com:443?encryption=none&type=xhttp&path=%2Fmedia%2F&host=x.example.com&mode=packet-up" +

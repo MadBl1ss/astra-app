@@ -124,3 +124,26 @@ func TestFetchFindsTheSubscriptionBehindAShortLink(t *testing.T) {
 		t.Errorf("страница без кнопок: %v", err)
 	}
 }
+
+func TestSubFromPageDecodesJSONEscapesAndJSFallback(t *testing.T) {
+	sub := "https://sub.example.com/sub?a=1&b=2"
+	jsonEscaped := `<script>{"href":"happ:\/\/add\/https:\/\/sub.example.com\/sub?a\u003d1\u0026b\u003d2"}</script>`
+	if got := subFromPage(jsonEscaped); got != sub {
+		t.Errorf("JSON escapes: got %q, want %q", got, sub)
+	}
+
+	jsOnly := `<a href="happ://crypt5/QUJDREVGR0hJSktMTU5PUA">Happ</a><script>const subscriptionUrl = "https://sub.example.com/open-key";</script>`
+	if got := subFromPage(jsOnly); got != "https://sub.example.com/open-key" {
+		t.Errorf("JS fallback: got %q", got)
+	}
+
+	// A page with only encrypted buttons reports the encryption clearly.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `<!doctype html><html><body><a href="incy://crypt1/QUJDREVGR0hJSktMTU5PUA">INCY</a></body></html>`)
+	}))
+	defer srv.Close()
+	if _, err := Fetch(context.Background(), srv.Client(), srv.URL, "abcdef0123456789"); err == nil ||
+		!strings.Contains(err.Error(), "зашифрованной для приложения INCY") {
+		t.Errorf("страница только с шифрованными кнопками: %v", err)
+	}
+}

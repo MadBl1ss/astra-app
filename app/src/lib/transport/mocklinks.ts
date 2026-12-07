@@ -26,7 +26,7 @@ const APP_NAMES: Record<string, string> = {
 const appName = (scheme: string): string => APP_NAMES[scheme] ?? scheme;
 
 export function unwrapSubLink(raw: string): Unwrapped {
-  let link = raw.trim();
+  let link = raw.replace(/[\uFEFF\u200B\u200C\u200D\u2060]/g, '').trim();
   let name = '';
   for (let wraps = 0; ; wraps++) {
     const s = splitScheme(link);

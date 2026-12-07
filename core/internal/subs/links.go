@@ -53,7 +53,11 @@ type outbound struct {
 	Type           string     `json:"type"`
 	Tag            string     `json:"tag"`
 	Server         string     `json:"server"`
-	ServerPort     int        `json:"server_port"`
+	ServerPort     int        `json:"server_port,omitempty"`
+	ServerPorts    []string   `json:"server_ports,omitempty"`
+	HopInterval    string     `json:"hop_interval,omitempty"`
+	UpMbps         int        `json:"up_mbps,omitempty"`
+	DownMbps       int        `json:"down_mbps,omitempty"`
 	UUID           string     `json:"uuid,omitempty"`
 	Flow           string     `json:"flow,omitempty"`
 	Method         string     `json:"method,omitempty"`
@@ -64,6 +68,12 @@ type outbound struct {
 	TLS            *tlsOpts   `json:"tls,omitempty"`
 	Transport      *transport `json:"transport,omitempty"`
 	PacketEncoding string     `json:"packet_encoding,omitempty"`
+
+	// rangeOnly marks Hysteria2 links whose host carried only a port range
+	// (hy2://pw@host:20000-30000): ServerPort still holds the first port for
+	// validation and display, while the marshaled sing-box outbound uses
+	// server_ports alone.
+	rangeOnly bool
 }
 
 type tlsOpts struct {
@@ -92,11 +102,13 @@ type obfsOpts struct {
 }
 
 type transport struct {
-	Type        string            `json:"type"`
-	Path        string            `json:"path,omitempty"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	Host        string            `json:"host,omitempty"`
-	ServiceName string            `json:"service_name,omitempty"`
+	Type                string            `json:"type"`
+	Path                string            `json:"path,omitempty"`
+	Headers             map[string]string `json:"headers,omitempty"`
+	Host                string            `json:"host,omitempty"`
+	ServiceName         string            `json:"service_name,omitempty"`
+	MaxEarlyData        int               `json:"max_early_data,omitempty"`
+	EarlyDataHeaderName string            `json:"early_data_header_name,omitempty"`
 }
 
 var tagMarker = regexp.MustCompile(`\[([^\]]+)\]`)
@@ -122,6 +134,7 @@ func ParseLinks(links []string, prefix string, used map[string]int, useXray bool
 	skipped := map[string]int{}
 
 	for i, link := range links {
+		link = cleanLinkInput(link)
 		scheme, _, _ := strings.Cut(link, "://")
 		scheme = strings.ToLower(scheme)
 		var ob *outbound
@@ -191,8 +204,12 @@ func ParseLinks(links []string, prefix string, used map[string]int, useXray bool
 			s.Via = proto.ViaXray
 			s.Xray, _ = json.Marshal(p.xray)
 		} else {
-			p.ob.Tag = tag
-			s.Outbound, _ = json.Marshal(p.ob)
+			ob := *p.ob
+			ob.Tag = tag
+			if ob.rangeOnly && len(ob.ServerPorts) > 0 {
+				ob.ServerPort = 0
+			}
+			s.Outbound, _ = json.Marshal(&ob)
 		}
 		out = append(out, s)
 	}
@@ -219,12 +236,16 @@ func parseVLESS(link string) (*outbound, string, error) {
 		Server:         host,
 		ServerPort:     port,
 		UUID:           u.User.Username(),
-		Flow:           q.Get("flow"),
 		PacketEncoding: "xudp",
 	}
 	ob.TLS = tlsFromQuery(q, q.Get("security"))
 	if ob.Transport, err = transportFromQuery(q); err != nil {
 		return nil, "", err
+	}
+	// XTLS flow is valid only over raw TCP with TLS/REALITY; drop "none" and
+	// stray flow parameters on WS/gRPC/HTTP transports.
+	if f := strings.TrimSpace(q.Get("flow")); f != "" && !strings.EqualFold(f, "none") && ob.Transport == nil && ob.TLS != nil {
+		ob.Flow = f
 	}
 	return ob, u.Fragment, nil
 }
@@ -250,7 +271,8 @@ func parseTrojan(link string) (*outbound, string, error) {
 }
 
 func parseHysteria2(link string) (*outbound, string, error) {
-	u, host, port, err := xray.SplitLink(link)
+	rewritten, hostRanges, rangeOnly := extractHy2HostPorts(link)
+	u, host, port, err := xray.SplitLink(rewritten)
 	if err != nil {
 		return nil, "", err
 	}
@@ -265,11 +287,126 @@ func parseHysteria2(link string) (*outbound, string, error) {
 		ServerPort: port,
 		Password:   pass,
 		TLS:        tlsFromQuery(q, "tls"),
+		rangeOnly:  rangeOnly,
 	}
-	if o := q.Get("obfs"); o != "" {
+	var ports []string
+	ports = append(ports, hostRanges...)
+	if mp := q.Get("mport"); mp != "" {
+		ports = append(ports, parsePortRanges(mp)...)
+	}
+	if len(ports) > 0 {
+		ob.ServerPorts = ports
+		if hop := parseHopInterval(orDefault(q.Get("mportHopInt"), orDefault(q.Get("hop_interval"), q.Get("hop-interval")))); hop != "" {
+			ob.HopInterval = hop
+		}
+	}
+	if up := parseMbps(q.Get("upmbps")); up > 0 {
+		ob.UpMbps = up
+	}
+	if down := parseMbps(q.Get("downmbps")); down > 0 {
+		ob.DownMbps = down
+	}
+	// Panels frequently emit obfs=none; sing-box only accepts real obfs types
+	// like "salamander" and rejects "none" during config validation.
+	if o := strings.TrimSpace(q.Get("obfs")); o != "" && !strings.EqualFold(o, "none") {
 		ob.Obfs = &obfsOpts{Type: o, Password: q.Get("obfs-password")}
 	}
 	return ob, u.Fragment, nil
+}
+
+// extractHy2HostPorts turns "hy2://pw@host:20000-30000/?sni=…" into a
+// standard single-port URL for url.Parse and returns the sing-box port ranges.
+func extractHy2HostPorts(link string) (rewritten string, ranges []string, rangeOnly bool) {
+	clean := cleanLinkInput(link)
+	scheme, rest, ok := strings.Cut(clean, "://")
+	if !ok {
+		return clean, nil, false
+	}
+	beforeFrag, frag, hasFrag := strings.Cut(rest, "#")
+	beforeQuery, query, hasQuery := strings.Cut(beforeFrag, "?")
+	authority, path, hasPath := strings.Cut(beforeQuery, "/")
+	userinfo, hostport, hasAt := cutLast(authority, "@")
+	if !hasAt {
+		return clean, nil, false
+	}
+	// Find the port separator outside an IPv6 bracketed literal.
+	colon := strings.LastIndex(hostport, ":")
+	if colon < 0 || strings.Contains(hostport[colon:], "]") {
+		return clean, nil, false
+	}
+	portSpec := hostport[colon+1:]
+	if !strings.ContainsAny(portSpec, "-,") {
+		return clean, nil, false
+	}
+	ranges = parsePortRanges(portSpec)
+	if len(ranges) == 0 {
+		return clean, nil, false
+	}
+	firstPort, _, _ := strings.Cut(ranges[0], ":")
+	var b strings.Builder
+	b.WriteString(scheme)
+	b.WriteString("://")
+	b.WriteString(userinfo)
+	b.WriteByte('@')
+	b.WriteString(hostport[:colon+1])
+	b.WriteString(firstPort)
+	if hasPath {
+		b.WriteByte('/')
+		b.WriteString(path)
+	}
+	if hasQuery {
+		b.WriteByte('?')
+		b.WriteString(query)
+	}
+	if hasFrag {
+		b.WriteByte('#')
+		b.WriteString(frag)
+	}
+	return b.String(), ranges, true
+}
+
+// parsePortRanges turns Hysteria2 mport specs ("20000-30000,443") into
+// sing-box server_ports entries ("20000:30000", "443:443").
+func parsePortRanges(spec string) []string {
+	var out []string
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		part = strings.ReplaceAll(part, ":", "-")
+		if a, b, ok := strings.Cut(part, "-"); ok {
+			p1, err1 := strconv.Atoi(strings.TrimSpace(a))
+			p2, err2 := strconv.Atoi(strings.TrimSpace(b))
+			if err1 == nil && err2 == nil && p1 > 0 && p2 >= p1 && p2 <= 65535 {
+				out = append(out, fmt.Sprintf("%d:%d", p1, p2))
+			}
+		} else if p, err := strconv.Atoi(part); err == nil && p > 0 && p <= 65535 {
+			out = append(out, fmt.Sprintf("%d:%d", p, p))
+		}
+	}
+	return out
+}
+
+func parseHopInterval(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return fmt.Sprintf("%ds", n)
+	}
+	return v
+}
+
+func parseMbps(v string) int {
+	v = strings.ToLower(strings.TrimSpace(v))
+	v = strings.TrimSpace(strings.TrimSuffix(v, "mbps"))
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 // parseSS reads both Shadowsocks link styles:
@@ -280,9 +417,13 @@ func parseHysteria2(link string) (*outbound, string, error) {
 // Not through url.Parse: base64 may carry '/' and '+', which it would take
 // for a path.
 func parseSS(link string) (*outbound, string, error) {
+	link = cleanLinkInput(link)
 	_, body, _ := strings.Cut(link, "://")
 	body, frag, _ := strings.Cut(body, "#")
-	name, _ := url.PathUnescape(frag)
+	name, err := url.PathUnescape(frag)
+	if err != nil {
+		name = frag
+	}
 	body, query, _ := strings.Cut(body, "?")
 	body = strings.TrimSuffix(body, "/")
 
@@ -340,11 +481,12 @@ func parseSS(link string) (*outbound, string, error) {
 }
 
 func tlsFromQuery(q url.Values, sec string) *tlsOpts {
+	sec = strings.ToLower(sec)
 	if sec != "tls" && sec != "reality" {
 		return nil
 	}
 	t := &tlsOpts{Enabled: true, ServerName: q.Get("sni")}
-	if q.Get("allowInsecure") == "1" || q.Get("insecure") == "1" {
+	if isTruthy(q.Get("allowInsecure")) || isTruthy(q.Get("insecure")) {
 		t.Insecure = true
 	}
 	if a := q.Get("alpn"); a != "" {
@@ -363,14 +505,19 @@ func tlsFromQuery(q url.Values, sec string) *tlsOpts {
 }
 
 func transportFromQuery(q url.Values) (*transport, error) {
-	switch typ := q.Get("type"); typ {
+	switch typ := strings.ToLower(q.Get("type")); typ {
 	case "", "tcp", "raw":
 		if q.Get("headerType") == "http" {
 			return nil, errors.New("TCP с HTTP-маскировкой не поддерживается sing-box")
 		}
 		return nil, nil
 	case "ws":
-		tr := &transport{Type: "ws", Path: orDefault(q.Get("path"), "/")}
+		path, ed := splitWSEarlyData(orDefault(q.Get("path"), "/"))
+		tr := &transport{Type: "ws", Path: path}
+		if ed > 0 {
+			tr.MaxEarlyData = ed
+			tr.EarlyDataHeaderName = "Sec-WebSocket-Protocol"
+		}
 		if h := q.Get("host"); h != "" {
 			tr.Headers = map[string]string{"Host": h}
 		}
@@ -384,6 +531,36 @@ func transportFromQuery(q url.Values) (*transport, error) {
 	default:
 		return nil, fmt.Errorf("транспорт %s не поддерживается sing-box", typ)
 	}
+}
+
+// splitWSEarlyData extracts "?ed=2048" from a WebSocket path into sing-box's
+// max_early_data setting, keeping any other query parameters intact.
+func splitWSEarlyData(rawPath string) (string, int) {
+	p, rawQ, ok := strings.Cut(rawPath, "?")
+	if !ok {
+		return rawPath, 0
+	}
+	q, err := url.ParseQuery(rawQ)
+	if err != nil || !q.Has("ed") {
+		return rawPath, 0
+	}
+	ed, err := strconv.Atoi(strings.TrimSpace(q.Get("ed")))
+	if err != nil || ed <= 0 {
+		return rawPath, 0
+	}
+	q.Del("ed")
+	if enc := q.Encode(); enc != "" {
+		return p + "?" + enc, ed
+	}
+	return orDefault(p, "/"), ed
+}
+
+func isTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
 }
 
 // NameLabel turns a server's display name into a short tag and, when the

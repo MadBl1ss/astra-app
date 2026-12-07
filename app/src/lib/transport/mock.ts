@@ -42,6 +42,7 @@ import {
   seedLongJournal,
   seedRules,
 } from './mockworld';
+import { unwrapServerLink } from '../sublink';
 import { unwrapSubLink } from './mocklinks';
 import { LinkError, Listeners, RpcError, type LinkStatus, type Transport, type Unsubscribe } from './types';
 
@@ -895,8 +896,10 @@ export class MockTransport implements Transport {
   #addLink(link: string): { id: string } {
     const s = this.#state;
     this.#jobBusy();
-    const clean = (link ?? '').trim();
-    const scheme = /^(vless|trojan|ss|hysteria2|hy2):\/\/(?:[^@\s]*@)?([^:/?#\s]+)/i.exec(clean);
+    const clean = unwrapServerLink(link ?? '') ?? (link ?? '').trim();
+    const base = clean.split('#')[0] ?? '';
+    if (/\s/.test(base)) throw new RpcError(ErrorCode.invalid, text.notLink);
+    const scheme = /^(vless|trojan|ss|hysteria2|hy2):\/\/(?:[^@\s]*@)?([^:/?#\s]+)/i.exec(base);
     if (!scheme) throw new RpcError(ErrorCode.invalid, text.notLink);
     const protocol = ({ vless: 'vless', trojan: 'trojan', ss: 'shadowsocks', hysteria2: 'hysteria2', hy2: 'hysteria2' } as const)[
       scheme[1]!.toLowerCase() as 'vless'

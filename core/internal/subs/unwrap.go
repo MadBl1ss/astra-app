@@ -10,8 +10,9 @@ import (
 
 // Unwrapped is a subscription address dug out of a link made for some app.
 type Unwrapped struct {
-	URL  string // the http(s) address to download
-	Name string // a name the wrapper suggested; "" when it had none
+	URL         string // the http(s) address to download
+	Name        string // a name the wrapper suggested; "" when it had none
+	FallbackURL string // optional backup address from Happ's "#Name?fallback-url=…"
 }
 
 // maxWraps bounds how many wrappers Unwrap peels. A bot's button is a
@@ -81,16 +82,16 @@ func appName(scheme string) string {
 // own query and download something that is not the subscription.
 func Unwrap(raw string) (Unwrapped, error) {
 	var out Unwrapped
-	link := strings.TrimSpace(raw)
+	link := cleanLinkInput(raw)
 	for wraps := 0; ; wraps++ {
 		scheme, rest, ok := splitScheme(link)
 		if !ok {
 			return out, ErrNotSubLink
 		}
-		var inner, name string
+		var inner, name, fallback string
 		switch {
 		case scheme == "http" || scheme == "https":
-			inner, name = fromPage(link)
+			inner, name, fallback = fromPage(link)
 			if inner == "" {
 				return finish(out, link, wraps)
 			}
@@ -98,7 +99,7 @@ func Unwrap(raw string) (Unwrapped, error) {
 			return out, ErrServerInside
 		default:
 			var err error
-			if inner, name, err = fromApp(scheme, rest); err != nil {
+			if inner, name, fallback, err = fromApp(scheme, rest); err != nil {
 				return out, err
 			}
 		}
@@ -107,11 +108,55 @@ func Unwrap(raw string) (Unwrapped, error) {
 		if out.Name == "" {
 			out.Name = name
 		}
+		if out.FallbackURL == "" {
+			out.FallbackURL = fallback
+		}
 		if wraps == maxWraps {
 			return out, ErrNoSubInside
 		}
 		link = inner
 	}
+}
+
+// UnwrapServer peels app wrappers around a single server share link
+// (happ://add/vless://…, incy://add/vless://…, redirect pages, base64).
+// A bare server link comes back unchanged. Returns ("", false) when raw
+// does not resolve to a known server scheme.
+func UnwrapServer(raw string) (string, bool) {
+	link := cleanLinkInput(raw)
+	for wraps := 0; ; wraps++ {
+		scheme, rest, ok := splitScheme(link)
+		if !ok {
+			return "", false
+		}
+		if serverSchemes[scheme] {
+			return link, true
+		}
+		if wraps == maxWraps {
+			return "", false
+		}
+		var inner string
+		if scheme == "http" || scheme == "https" {
+			inner, _, _ = fromPage(link)
+			if inner == "" {
+				return "", false
+			}
+		} else {
+			var err error
+			inner, _, _, err = fromApp(scheme, rest)
+			if err != nil {
+				return "", false
+			}
+		}
+		link = inner
+	}
+}
+
+// cleanLinkInput trims whitespace and invisible characters (BOM, zero-width
+// spaces) that Telegram and web pages occasionally leave around copied links.
+func cleanLinkInput(s string) string {
+	s = strings.NewReplacer("\uFEFF", "", "\u200B", "", "\u200C", "", "\u200D", "", "\u2060", "").Replace(s)
+	return strings.TrimSpace(s)
 }
 
 // finish checks the address a chain of wrappers ended in.
@@ -122,8 +167,21 @@ func finish(out Unwrapped, link string, wraps int) (Unwrapped, error) {
 		// "#Имя?fallback-url=…", v2rayNG's url=…%23Имя.
 		if base, frag, ok := strings.Cut(link, "#"); ok {
 			link = base
+			name, fb := parseFrag(frag)
 			if out.Name == "" {
-				out.Name = fragName(frag)
+				out.Name = name
+			}
+			if out.FallbackURL == "" {
+				out.FallbackURL = fb
+			}
+		} else if i := strings.Index(strings.ToLower(link), "%23"); i >= 0 {
+			name, fb := parseFrag(link[i+3:])
+			link = link[:i]
+			if out.Name == "" {
+				out.Name = name
+			}
+			if out.FallbackURL == "" {
+				out.FallbackURL = fb
 			}
 		}
 	}
@@ -141,45 +199,49 @@ func finish(out Unwrapped, link string, wraps int) (Unwrapped, error) {
 // fromPage reads a redirect page that names the link it leads to in its
 // query: https://panel/redirect?link=happ://add/https://…. "" when the page
 // carries no link, which is what a subscription address itself looks like.
-func fromPage(link string) (inner, name string) {
+func fromPage(link string) (inner, name, fallback string) {
 	u, err := url.Parse(link)
 	if err != nil || u.RawQuery == "" {
-		return "", ""
+		return "", "", ""
 	}
 	q := u.Query()
 	for _, k := range linkParams {
-		if in, n, ok := decodeLink(q.Get(k)); ok {
+		if in, n, fb, ok := decodeLink(q.Get(k)); ok {
+			fn, ffb := parseFrag(u.EscapedFragment())
 			if n == "" {
 				// An inner link left unencoded loses its fragment to the
 				// page: …?link=hiddify://import/https://…#Имя.
-				n = fragName(u.EscapedFragment())
+				n = fn
 			}
-			return in, n
+			if fb == "" {
+				fb = ffb
+			}
+			return in, n, fb
 		}
 	}
-	return "", ""
+	return "", "", ""
 }
 
 // fromApp reads a link made for an app: scheme://action/<link>,
 // scheme://action?url=<link>, or the link itself in place of the action.
-func fromApp(scheme, rest string) (inner, name string, err error) {
+func fromApp(scheme, rest string) (inner, name, fallback string, err error) {
 	action, after := rest, ""
 	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
 		action, after = rest[:i], rest[i:]
 	}
 	switch act := strings.ToLower(action); {
 	case strings.HasPrefix(act, "crypt"): // crypt, crypt2…crypt5, crypt1
-		return "", "", &EncryptedError{App: appName(scheme)}
+		return "", "", "", &EncryptedError{App: appName(scheme)}
 	case act == "routing" || act == "autorouting":
-		return "", "", &RoutingError{App: appName(scheme)}
+		return "", "", "", &RoutingError{App: appName(scheme)}
 	}
 
 	// Path form: happ://add/<link>, v2raytun://import/<link>,
 	// hiddify://import/<link>#Имя, incy://import/<base64>. The inner link
 	// runs to the end, its own query and fragment included.
 	if p, ok := strings.CutPrefix(after, "/"); ok && p != "" && !strings.HasPrefix(p, "?") {
-		if in, n, ok := decodeLink(p); ok {
-			return in, n, nil
+		if in, n, fb, ok := decodeLink(p); ok {
+			return in, n, fb, nil
 		}
 	}
 
@@ -189,40 +251,44 @@ func fromApp(scheme, rest string) (inner, name string, err error) {
 		query, frag, _ := strings.Cut(tail, "#")
 		q, _ := url.ParseQuery(query) // what parsed is enough
 		for _, k := range linkParams {
-			if in, n, ok := decodeLink(q.Get(k)); ok {
+			if in, n, fb, ok := decodeLink(q.Get(k)); ok {
+				fn, ffb := parseFrag(frag)
 				if v := strings.TrimSpace(q.Get("name")); v != "" {
 					n = v
-				} else if f := fragName(frag); f != "" {
-					n = f
+				} else if fn != "" {
+					n = fn
 				}
-				return in, n, nil
+				if fb == "" {
+					fb = ffb
+				}
+				return in, n, fb, nil
 			}
 		}
 	}
 
 	// The link in place of the action: Shadowrocket's sub://<base64>.
-	if in, n, ok := decodeLink(rest); ok {
-		return in, n, nil
+	if in, n, fb, ok := decodeLink(rest); ok {
+		return in, n, fb, nil
 	}
-	return "", "", ErrNoSubInside
+	return "", "", "", ErrNoSubInside
 }
 
 // decodeLink takes a link out of a wrapper's parameter: as it is,
 // percent-encoded once more, or in base64 with an optional "#name" after.
-func decodeLink(v string) (link, name string, ok bool) {
+func decodeLink(v string) (link, name, fallback string, ok bool) {
 	raw := v
 	v = strings.TrimSpace(v)
 	if v == "" {
-		return "", "", false
+		return "", "", "", false
 	}
 	if looksLikeLink(v) {
-		return v, "", true
+		return v, "", "", true
 	}
 	body, frag, _ := strings.Cut(v, "#")
-	name = fragName(frag)
+	name, fallback = parseFrag(frag)
 	if strings.Contains(body, "%") {
 		if s, err := url.PathUnescape(body); err == nil && looksLikeLink(s) {
-			return s, name, true
+			return s, name, fallback, true
 		}
 	}
 	// A query turns base64's "+" into a blank, a trailing one too, which
@@ -232,11 +298,11 @@ func decodeLink(v string) (link, name string, ok bool) {
 	for _, b := range []string{rawBody, body} {
 		if s, err := decodeB64(strings.ReplaceAll(b, " ", "+")); err == nil {
 			if s = strings.TrimSpace(s); utf8.ValidString(s) && looksLikeLink(s) {
-				return s, name, true
+				return s, name, fallback, true
 			}
 		}
 	}
-	return "", "", false
+	return "", "", "", false
 }
 
 // looksLikeLink: "scheme://something" with no blanks before the fragment,
@@ -263,12 +329,27 @@ func splitScheme(s string) (scheme, rest string, ok bool) {
 	return scheme, s[i+3:], true
 }
 
-// fragName reads a name out of a fragment: percent-encoded as a rule, with
-// Happ's options after it ("Имя?fallback-url=…").
-func fragName(frag string) string {
-	if s, err := url.PathUnescape(frag); err == nil {
-		frag = s
+// parseFrag reads a name and optional Happ parameters out of a fragment
+// ("Имя?fallback-url=https://…").
+func parseFrag(frag string) (name, fallback string) {
+	if !strings.Contains(frag, "?") && strings.Contains(frag, "%") {
+		if s, err := url.PathUnescape(frag); err == nil {
+			frag = s
+		}
 	}
-	frag, _, _ = strings.Cut(frag, "?")
-	return strings.TrimSpace(frag)
+	head, opts, hasOpts := strings.Cut(frag, "?")
+	if s, err := url.PathUnescape(head); err == nil {
+		head = s
+	}
+	name = strings.TrimSpace(head)
+	if hasOpts {
+		if q, err := url.ParseQuery(opts); err == nil {
+			if fb := strings.TrimSpace(q.Get("fallback-url")); fb != "" {
+				if u, err := url.Parse(fb); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
+					fallback = fb
+				}
+			}
+		}
+	}
+	return name, fallback
 }

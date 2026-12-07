@@ -196,11 +196,12 @@ func (d *Daemon) runSubsJob(j *subsJob, cand *profile.Profile, settings proto.Se
 	errs := make([]error, len(ids))
 	var wg sync.WaitGroup
 	for i, id := range ids {
+		sub := cand.Sub(id)
 		wg.Add(1)
-		go func(i int, url string) {
+		go func(i int, url, fallback string) {
 			defer wg.Done()
-			fetched[i], errs[i] = subs.Fetch(context.Background(), nil, url, cand.HWID)
-		}(i, cand.Sub(id).URL)
+			fetched[i], errs[i] = subs.FetchWithFallback(context.Background(), nil, url, fallback, cand.HWID)
+		}(i, sub.URL, sub.FallbackURL)
 	}
 	wg.Wait()
 	now := time.Now()
