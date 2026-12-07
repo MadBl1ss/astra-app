@@ -5,6 +5,7 @@
 
 import { mock as text } from '../i18n/ru';
 import type {
+  BrowserInfo,
   Connection,
   Incident,
   JournalCat,
@@ -506,6 +507,16 @@ export const PROCESSES: ProcessInfo[] = [
   { name: 'Figma.exe', path: 'C:\\Users\\user\\AppData\\Local\\Figma\\Figma.exe' },
   { name: 'explorer.exe', path: 'C:\\Windows\\explorer.exe' },
 ].sort((a, b) => a.name.localeCompare(b.name));
+
+/** Installed browsers reported by the mock daemon. */
+export const BROWSERS: BrowserInfo[] = [
+  { id: 'chrome', name: 'Google Chrome', process: 'chrome.exe', path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' },
+  { id: 'yandex', name: 'Яндекс Браузер', process: 'browser.exe', path: 'C:\\Users\\user\\AppData\\Local\\Yandex\\YandexBrowser\\Application\\browser.exe' },
+  { id: 'edge', name: 'Microsoft Edge', process: 'msedge.exe', path: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe' },
+  { id: 'firefox', name: 'Firefox', process: 'firefox.exe', path: 'C:\\Program Files\\Mozilla Firefox\\firefox.exe' },
+  { id: 'brave', name: 'Brave', process: 'brave.exe', path: 'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe' },
+  { id: 'operagx', name: 'Opera GX', process: 'opera.exe', path: 'C:\\Users\\user\\AppData\\Local\\Programs\\Opera GX\\opera.exe' },
+];
 
 /** Makes up connections: who opens them and where. Ids never repeat. */
 export class ConnectionMaker {

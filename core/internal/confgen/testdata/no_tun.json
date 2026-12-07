@@ -51,12 +51,6 @@
       "secret": "made-up-secret"
     }
   },
-  "http_clients": [
-    {
-      "detour": "proxy",
-      "tag": "rule-sets"
-    }
-  ],
   "inbounds": [
     {
       "listen": "127.0.0.1",
@@ -115,7 +109,6 @@
   "route": {
     "auto_detect_interface": true,
     "default_domain_resolver": "dns-direct",
-    "default_http_client": "rule-sets",
     "final": "direct",
     "rule_set": [
       {
@@ -145,19 +138,15 @@
       },
       {
         "format": "binary",
-        "initial_path": "rules/itdog-inside.srs",
+        "path": "rules/itdog-inside.srs",
         "tag": "itdog-inside",
-        "type": "remote",
-        "update_interval": "1d",
-        "url": "https://github.com/itdoginfo/allow-domains/releases/latest/download/russia_inside.srs"
+        "type": "local"
       },
       {
         "format": "binary",
-        "initial_path": "rules/itdog-google-ai.srs",
+        "path": "rules/itdog-google-ai.srs",
         "tag": "itdog-google-ai",
-        "type": "remote",
-        "update_interval": "1d",
-        "url": "https://github.com/itdoginfo/allow-domains/releases/latest/download/google_ai.srs"
+        "type": "local"
       }
     ],
     "rules": [

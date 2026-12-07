@@ -15,10 +15,11 @@
   import Tabs from '../components/Tabs.svelte';
   import { ago, count } from '../format';
   import { ru } from '../i18n/ru';
-  import type { RuleKind, RuleListName, Rules, State } from '../proto';
+  import type { BrowserInfo, RuleKind, RuleListName, Rules, State } from '../proto';
   import { listName, ruleCount, ruleGroups, type RuleRef } from '../rules';
   import { win } from '../shell/window.svelte';
   import { daemon } from '../store.svelte';
+  import BrowserTiles from './rules/BrowserTiles.svelte';
   import LiveConns from './rules/LiveConns.svelte';
   import ProcessesDialog from './rules/ProcessesDialog.svelte';
 
@@ -32,6 +33,38 @@
   $effect(() => {
     lastTab = tab;
   });
+
+  // Installed browsers detected on this machine, for the Smart-mode tiles.
+  let browsers = $state<BrowserInfo[]>([]);
+  let togglingBrowsers = $state<Set<string>>(new Set());
+  $effect(() => {
+    void daemon
+      .call('rules.browsers')
+      .then((r) => (browsers = r.browsers))
+      .catch(() => {
+        // Optional helper: manual rules still work without it.
+      });
+  });
+
+  let updatingAuto = $state(false);
+  let autoStatus = $state<{ text: string; bad?: boolean } | null>(null);
+  let autoStatusTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function updateAuto(): Promise<void> {
+    updatingAuto = true;
+    autoStatus = null;
+    clearTimeout(autoStatusTimer);
+    try {
+      const res = await daemon.call('rules.updateAuto');
+      if (rules) rules = { ...rules, auto: res.auto };
+      autoStatus = { text: res.updated ? t.autoUpdated : t.autoUpToDate };
+      autoStatusTimer = setTimeout(() => (autoStatus = null), 4500);
+    } catch (err) {
+      autoStatus = { text: (err as Error).message, bad: true };
+    } finally {
+      updatingAuto = false;
+    }
+  }
 
   async function load(): Promise<void> {
     try {
@@ -117,10 +150,49 @@
     });
   }
 
+  async function toggleBrowser(browser: BrowserInfo, on: boolean): Promise<void> {
+    const key = browser.process.toLowerCase();
+    togglingBrowsers = new Set([...togglingBrowsers, key]);
+    addError = null;
+    try {
+      if (on) {
+        await daemon.call('rules.add', { list: 'vpn', value: browser.process, kind: 'process' });
+        addNote = `${t.browserEnabled(browser.name)} ${t.newConns}`;
+      } else {
+        const existing = rules?.vpn.processes.find((p) => p.toLowerCase() === key) ?? browser.process;
+        await daemon.call('rules.remove', { list: 'vpn', kind: 'process', value: existing });
+        addNote = `${t.browserDisabled(browser.name)} ${t.newConns}`;
+      }
+      await load();
+    } catch (err) {
+      addError = (err as Error).message;
+    } finally {
+      const next = new Set(togglingBrowsers);
+      next.delete(key);
+      togglingBrowsers = next;
+    }
+  }
+
   // ---- what is shown ----
 
   const current = $derived(rules ? rules[tab] : null);
-  const groups = $derived(current ? ruleGroups(current, value) : []);
+  const vpnProcs = $derived(new Set((rules?.vpn.processes ?? []).map((p) => p.toLowerCase())));
+  const browserProcs = $derived(new Set(browsers.map((b) => b.process.toLowerCase())));
+  const shownBrowsers = $derived.by(() => {
+    const q = value.trim().toLowerCase();
+    if (!q) return browsers;
+    return browsers.filter((b) => b.name.toLowerCase().includes(q) || b.process.toLowerCase().includes(q));
+  });
+  // On the VPN tab, installed browsers already have their own friendly tiles
+  // above, so hide their raw .exe chips from "Программы" to avoid clutter.
+  const groups = $derived.by(() => {
+    if (!current) return [];
+    const raw = ruleGroups(current, value);
+    if (tab !== 'vpn' || browsers.length === 0) return raw;
+    return raw
+      .map((g) => (g.key === 'processes' ? { ...g, rules: g.rules.filter((r) => !browserProcs.has(r.value.toLowerCase())) } : g))
+      .filter((g) => g.rules.length > 0);
+  });
   const total = $derived(current ? ruleCount(current) : 0);
   const autoTotal = $derived(rules ? rules.auto.reduce((n, a) => n + Math.max(0, a.count), 0) : 0);
   const autoAt = $derived(
@@ -198,7 +270,7 @@
               placeholder={t.addPlaceholder}
               bind:value
               error={addError}
-              note={addNote ?? (value.trim() && groups.length === 0 && total > 0 ? t.noMatch : null)}
+              note={addNote ?? (value.trim() && groups.length === 0 && (tab !== 'vpn' || shownBrowsers.length === 0) && total > 0 ? t.noMatch : null)}
               disabled={adding}
               onenter={addTyped}
               onkeydown={() => {
@@ -227,36 +299,66 @@
           <Loading label={t.loading} />
         {:else if failed}
           <Empty compact icon="alert" title={failed} />
-        {:else if total === 0}
-          <Empty compact icon="rules" title={t.emptyList} text={tab === 'vpn' ? t.emptyVpnText : t.emptyDirectText} />
         {:else}
-          {#each groups as group (group.key)}
-            <div class="group">
-              <h3>{group.title} <span class="n">{group.rules.length}</span></h3>
-              <ul class="chips">
-                {#each group.rules as rule (rule.kind + rule.value)}
-                  <Chip
-                    label={rule.value}
-                    tag={rule.kind === 'domain' ? t.exact : undefined}
-                    tagTitle={rule.kind === 'domain' ? t.exactTitle(rule.value) : undefined}
-                    fresh={fresh?.list === tab && fresh.kind === rule.kind && fresh.value === rule.value}
-                    moveLabel={t.moveTo(listName(tab === 'vpn' ? 'direct' : 'vpn'))}
-                    removeLabel={t.remove(rule.value)}
-                    onmove={() => move(tab, rule)}
-                    onremove={() => remove(tab, rule)}
-                  />
-                {/each}
-              </ul>
-            </div>
-          {/each}
+          {#if tab === 'vpn' && shownBrowsers.length > 0}
+            <section class="browsers" aria-label={t.browsers}>
+              <div class="bhead">
+                <h3>{t.browsers}</h3>
+                <p class="bnote">{t.browsersNote}</p>
+              </div>
+              <BrowserTiles
+                browsers={shownBrowsers}
+                selected={vpnProcs}
+                busy={togglingBrowsers}
+                compact
+                ontoggle={toggleBrowser}
+              />
+            </section>
+          {/if}
+          {#if groups.length === 0 && (tab !== 'vpn' || shownBrowsers.length === 0)}
+            {#if total === 0}
+              <Empty compact icon="rules" title={t.emptyList} text={tab === 'vpn' ? t.emptyVpnText : t.emptyDirectText} />
+            {/if}
+          {:else}
+            {#each groups as group (group.key)}
+              <div class="group">
+                <h3>{group.title} <span class="n">{group.rules.length}</span></h3>
+                <ul class="chips">
+                  {#each group.rules as rule (rule.kind + rule.value)}
+                    <Chip
+                      label={rule.value}
+                      tag={rule.kind === 'domain' ? t.exact : undefined}
+                      tagTitle={rule.kind === 'domain' ? t.exactTitle(rule.value) : undefined}
+                      fresh={fresh?.list === tab && fresh.kind === rule.kind && fresh.value === rule.value}
+                      moveLabel={t.moveTo(listName(tab === 'vpn' ? 'direct' : 'vpn'))}
+                      removeLabel={t.remove(rule.value)}
+                      onmove={() => move(tab, rule)}
+                      onremove={() => remove(tab, rule)}
+                    />
+                  {/each}
+                </ul>
+              </div>
+            {/each}
+          {/if}
         {/if}
       </div>
 
       {#if rules && rules.auto.length > 0}
-        <p class="auto" title={t.autoNote}>
+        <div class="auto" title={t.autoNote}>
           <Icon name="globe" size={15} />
-          <span><b>{t.auto}.</b> {t.autoLine(count(autoTotal), ago(autoAt, daemon.now))}</span>
-        </p>
+          <div class="auto-text">
+            <p>
+              <b>{t.auto}.</b>
+              {autoTotal > 0 ? t.autoLine(count(autoTotal), ago(autoAt, daemon.now)) : t.autoLineNoCount(ago(autoAt, daemon.now))}
+            </p>
+            {#if autoStatus}
+              <p class="auto-status" class:bad={autoStatus.bad} role="status">{autoStatus.text}</p>
+            {/if}
+          </div>
+          <Button variant="ghost" icon="refresh" busy={updatingAuto} onclick={updateAuto}>
+            {updatingAuto ? t.autoUpdating : t.autoUpdate}
+          </Button>
+        </div>
       {/if}
 
       <div class="check">
@@ -399,6 +501,34 @@
     margin-top: 1px;
   }
 
+  .browsers {
+    display: grid;
+    gap: 10px;
+    margin-bottom: var(--s3);
+    padding: 11px 12px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-card);
+    background: color-mix(in srgb, var(--surface) 75%, var(--bg));
+  }
+
+  .bhead {
+    display: grid;
+    gap: 3px;
+  }
+
+  .bhead h3 {
+    margin: 0;
+    color: var(--text);
+    font-size: var(--fs-body);
+    font-weight: 600;
+  }
+
+  .bnote {
+    color: var(--muted);
+    font-size: var(--fs-cap);
+    line-height: 1.4;
+  }
+
   .group + .group {
     margin-top: var(--s3);
   }
@@ -426,7 +556,7 @@
 
   .auto {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
     padding: 8px 10px;
     border: 1px solid var(--line);
@@ -436,14 +566,28 @@
     font-size: var(--fs-cap);
   }
 
-  .auto :global(svg) {
+  .auto > :global(svg) {
     flex: none;
-    margin-top: 1px;
+  }
+
+  .auto-text {
+    display: grid;
+    flex: 1;
+    gap: 2px;
+    min-width: 0;
   }
 
   .auto b {
     color: var(--text);
     font-weight: 600;
+  }
+
+  .auto-status {
+    color: var(--vpn);
+  }
+
+  .auto-status.bad {
+    color: var(--bad);
   }
 
   .answer {

@@ -153,7 +153,12 @@ func open(cfg runConfig, logf func(string, ...any)) (*daemon.Daemon, net.Listene
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %s: %v", errChannelTaken, ipc.Address(cfg.pipe), err)
 	}
-	opts := daemon.Options{Paths: cfg.paths, NoTUN: cfg.noTUN, Logf: logf}
+	opts := daemon.Options{
+		Paths:         cfg.paths,
+		NoTUN:         cfg.noTUN,
+		AutoListFetch: daemon.DefaultAutoListFetch,
+		Logf:          logf,
+	}
 	if !cfg.noTUN && !cfg.noGuard {
 		// Without the TUN there is nothing for the other programs to go
 		// through: a guard would simply cut the machine off.

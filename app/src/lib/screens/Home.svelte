@@ -8,14 +8,17 @@
   import ListRow from '../components/ListRow.svelte';
   import Segments from '../components/Segments.svelte';
   import Select, { type SelectItem } from '../components/Select.svelte';
+  import ShaderStage from '../components/ShaderStage.svelte';
   import Starfield from '../components/Starfield.svelte';
   import Switch from '../components/Switch.svelte';
   import { clock, speed } from '../format';
   import { countryPlace, homePlace, type Place } from '../globe/places';
   import { ru } from '../i18n/ru';
+  import { prefs } from '../prefs.svelte';
   import type { Mode, Server, State } from '../proto';
   import { win } from '../shell/window.svelte';
   import { daemon, type PathRate } from '../store.svelte';
+  import GuardDialog from './GuardDialog.svelte';
   import ModeDialog from './ModeDialog.svelte';
   import {
     banner,
@@ -31,7 +34,12 @@
     type RailLook,
   } from '../view';
 
-  let { state: s, onjournal, onrules }: { state: State; onjournal: () => void; onrules: () => void } = $props();
+  let {
+    state: s,
+    onjournal,
+    onrules,
+    onsettings,
+  }: { state: State; onjournal: () => void; onrules: () => void; onsettings: () => void } = $props();
 
   const t = ru;
   const picture = $derived(describe(s, daemon.now));
@@ -40,6 +48,7 @@
   const guard = $derived(guardLook(s));
   const recent = $derived(daemon.journal.slice(0, 3));
   let aboutMode = $state(false);
+  let aboutGuard = $state(false);
 
   // The two ends of the beam on the globe. The near one is what the daemon
   // found by IP or the user chose; until then, the city of the system's
@@ -198,15 +207,24 @@
       </div>
 
       <div class="stage">
-        <div class="disc">
-          <Globe
-            tone={picture.tone}
-            beam={picture.vpnRail}
-            from={here}
-            to={there}
-            rate={vpnPath ? vpnPath.down + vpnPath.up : null}
-            active={watched}
-          />
+        <div class="disc" class:orb={prefs.homeVisual === 'orb'}>
+          {#if prefs.homeVisual === 'globe'}
+            <Globe
+              tone={picture.tone}
+              beam={picture.vpnRail}
+              from={here}
+              to={there}
+              rate={vpnPath ? vpnPath.down + vpnPath.up : null}
+              active={watched}
+            />
+          {:else}
+            <ShaderStage
+              tone={picture.tone}
+              beam={picture.vpnRail}
+              rate={vpnPath ? vpnPath.down + vpnPath.up : null}
+              active={watched}
+            />
+          {/if}
           <div class="power">
             <Hint text={picture.wantOn ? t.state.powerOff : t.state.powerOn}>
               {#snippet children(describedby)}
@@ -251,7 +269,12 @@
         </div>
 
         <div class="group">
-          <h3>{t.quick.guard}</h3>
+          <h3>
+            {t.quick.guard}
+            <button type="button" class="about" aria-label={t.quick.guardAbout} title={t.quick.guardAbout} onclick={() => (aboutGuard = true)}>
+              <Icon name="info" size={14} />
+            </button>
+          </h3>
           <div class="lock {guard}">
             <Icon name={s.guard.enabled ? 'lock' : 'unlock'} size={16} />
             <span class="grow">{guardText}</span>
@@ -301,6 +324,18 @@
       onrules();
     }}
     onclose={() => (aboutMode = false)}
+  />
+{/if}
+
+{#if aboutGuard}
+  <GuardDialog
+    enabled={s.guard.enabled}
+    ontoggle={(on) => daemon.setGuard(on)}
+    onsettings={() => {
+      aboutGuard = false;
+      onsettings();
+    }}
+    onclose={() => (aboutGuard = false)}
   />
 {/if}
 
@@ -485,8 +520,18 @@
     );
   }
 
+  /* The orb renders its own asymmetrical chromatic rim bloom so the flat
+     symmetric CSS halo stays subtle behind it. */
+  .disc.orb::before {
+    opacity: 0.22;
+  }
+
   :global([data-theme='light']) .disc::before {
     opacity: 0.6;
+  }
+
+  :global([data-theme='light']) .disc.orb::before {
+    opacity: 0.18;
   }
 
   .busy .disc::before {

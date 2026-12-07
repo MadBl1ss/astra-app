@@ -60,7 +60,7 @@ func (d *Daemon) setPlace(p proto.Place) {
 // selfRule is what the engine's config needs to send the daemon's lookup
 // past the VPN: the daemon's own path and the service's name.
 func (d *Daemon) selfRule() (match string, hosts []string) {
-	if d.opts.Locator == nil {
+	if d.opts.Locator == nil || !d.st.Settings.DetectPlace {
 		return "", nil
 	}
 	host := d.opts.Locator.Host()
@@ -72,9 +72,10 @@ func (d *Daemon) selfRule() (match string, hosts []string) {
 }
 
 // autoPlace looks the place up when it is unknown or a day old, unless the
-// user chose it by hand. Called at the start and once a minute.
+// user chose it by hand or turned automatic detection off. Called at the start
+// and once a minute.
 func (d *Daemon) autoPlace(now time.Time) {
-	if d.opts.Locator == nil || d.ps.locating {
+	if !d.st.Settings.DetectPlace || d.opts.Locator == nil || d.ps.locating {
 		return
 	}
 	if p := d.st.Place; p != nil && (p.Source == proto.PlaceManual || now.Sub(p.At) < placeRefresh) {
@@ -114,9 +115,9 @@ func (d *Daemon) located(p geo.Place, err error) {
 		}
 		return
 	}
-	// The user chose a city while the automatic lookup was on its way: the
-	// choice stands. An explicit place.detect is the user asking for this.
-	if len(waiters) == 0 && d.st.Place != nil && d.st.Place.Source == proto.PlaceManual {
+	// The user chose a city or turned automatic detection off while the lookup
+	// was on its way: discard it. An explicit place.detect still answers.
+	if len(waiters) == 0 && (!d.st.Settings.DetectPlace || (d.st.Place != nil && d.st.Place.Source == proto.PlaceManual)) {
 		return
 	}
 	prev := d.st.Place

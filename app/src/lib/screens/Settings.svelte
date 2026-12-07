@@ -10,7 +10,7 @@
   import { clock } from '../format';
   import { CITIES, cityOf } from '../globe/cities';
   import { ru } from '../i18n/ru';
-  import { prefs, type TagLook } from '../prefs.svelte';
+  import { prefs, type HomeVisual, type TagLook } from '../prefs.svelte';
   import type { EngineVersion, Settings, State } from '../proto';
   import { fileName, report } from '../report.svelte';
   import { daemon } from '../store.svelte';
@@ -91,7 +91,6 @@
   // ---- the window's own settings ----
 
   const themes: readonly { value: ThemeChoice; label: string }[] = [
-    { value: 'system', label: t.themeSystem },
     { value: 'dark', label: t.themeDark },
     { value: 'light', label: t.themeLight },
   ];
@@ -101,6 +100,17 @@
     { value: 'mono', label: t.tagsMono },
     { value: 'color', label: t.tagsColor },
   ];
+
+  const homeVisuals: readonly { value: HomeVisual; label: string }[] = [
+    { value: 'globe', label: t.homeVisualGlobe },
+    { value: 'orb', label: t.homeVisualOrb },
+  ];
+
+  function pickHomeVisual(visual: HomeVisual): void {
+    prefs.setHomeVisual(visual);
+    const wantDetect = visual === 'globe';
+    if (shown.detectPlace !== wantDetect) void set('detectPlace', wantDetect);
+  }
 
   let trayAtLogin = $state<boolean | null>(null);
   let trayError = $state<string | null>(null);
@@ -381,7 +391,7 @@
     <div class="card">
       <SettingRow label={t.theme}>
         {#snippet children()}
-          <div class="seg3">
+          <div class="seg2">
             <Segments options={themes} value={theme.choice} label={t.theme} onchange={(choice) => theme.set(choice)} />
           </div>
         {/snippet}
@@ -393,14 +403,28 @@
           </div>
         {/snippet}
       </SettingRow>
-      <SettingRow label={t.place} note={placeNote} error={placeError}>
+      <SettingRow label={t.homeVisual} note={t.homeVisualNote[prefs.homeVisual]} error={errors.detectPlace}>
         {#snippet children()}
-          <div class="place">
-            <Select items={cityItems} value={chosenCity} label={t.place} placeholder={t.placePick} onchange={pickCity} />
+          <div class="seg2">
+            <Segments
+              options={homeVisuals}
+              value={prefs.homeVisual}
+              label={t.homeVisual}
+              onchange={pickHomeVisual}
+            />
           </div>
-          <Button icon="globe" busy={placeBusy} title={t.placeDetectHint} onclick={detectPlace}>{t.placeDetect}</Button>
         {/snippet}
       </SettingRow>
+      {#if prefs.homeVisual === 'globe'}
+        <SettingRow label={t.place} note={placeNote} error={placeError}>
+          {#snippet children()}
+            <div class="place">
+              <Select items={cityItems} value={chosenCity} label={t.place} placeholder={t.placePick} onchange={pickCity} />
+            </div>
+            <Button icon="globe" busy={placeBusy} title={t.placeDetectHint} onclick={detectPlace}>{t.placeDetect}</Button>
+          {/snippet}
+        </SettingRow>
+      {/if}
     </div>
   </section>
 

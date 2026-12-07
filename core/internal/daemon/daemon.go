@@ -125,6 +125,15 @@ type Options struct {
 	FindLegacy   func(ctx context.Context, ours ...string) []legacyfind.Folder
 	RetireLegacy func(ctx context.Context, dirs []string) (stopped int, task string, err error)
 
+	// AutoListFetch downloads fresh compiled auto-lists (.srs) for rules/.
+	// Nil means off (tests do not reach GitHub); cmd/strelkad sets
+	// DefaultAutoListFetch.
+	AutoListFetch AutoListFetcher
+
+	// FindBrowsers detects installed web browsers on the machine
+	// (rules.browsers). Nil means browsers.Find.
+	FindBrowsers func() []proto.BrowserInfo
+
 	// Logf receives the daemon's own diagnostics (English, for the console).
 	Logf func(format string, a ...any)
 }
@@ -222,8 +231,9 @@ type Daemon struct {
 	hints       hintGate               // shared with the supervisors' goroutines
 	held        map[string]proto.Toast // toasts waiting for somebody to show them
 
-	gs guardState // the kill switch, see guard.go
-	ps placeState // where the computer is, see place.go
+	gs guardState    // the kill switch, see guard.go
+	ps placeState    // where the computer is, see place.go
+	al autoListState // built-in auto-lists, see autolists.go
 
 	diagBusy bool // a diag.run is under way, see diagrun.go
 
@@ -295,6 +305,7 @@ func New(opts Options) (*Daemon, error) {
 	if err := confgen.WriteAutoLists(opts.Paths.RulesDir()); err != nil {
 		return nil, fmt.Errorf("rules folder: %w", err)
 	}
+	d.loadAutoMeta()
 	d.stats = stats.Load(opts.Paths.StatsFile())
 	d.loadPlace()
 
@@ -464,8 +475,10 @@ func (d *Daemon) loop(ctx context.Context) {
 		case <-auto.C:
 			auto.Reset(time.Minute)
 			if stopping != nil {
+				now := time.Now()
 				d.autoUpdate()
-				d.autoPlace(time.Now())
+				d.autoPlace(now)
+				d.autoUpdateLists(now)
 			}
 		case <-stopping:
 			stopping = nil // handled once

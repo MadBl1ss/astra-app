@@ -351,11 +351,37 @@ func firstOnly(v any) any {
 	return v
 }
 
-// AutoLists are the tags of the lists the engine downloads and refreshes
-// itself.
-func AutoLists() []string { return []string{"itdog-inside", "itdog-google-ai"} }
+// AutoListSource describes one built-in auto-list and where fresh compiled
+// copies (.srs) are published.
+type AutoListSource struct {
+	Tag string
+	URL string
+}
 
-// AutoListFile is where the initial copy of an auto list lies.
+// AutoListSources returns the auto-lists the daemon keeps up to date on disk.
+func AutoListSources() []AutoListSource {
+	return []AutoListSource{
+		{Tag: "itdog-inside", URL: "https://github.com/itdoginfo/allow-domains/releases/latest/download/russia_inside.srs"},
+		{Tag: "itdog-google-ai", URL: "https://github.com/itdoginfo/allow-domains/releases/latest/download/google_ai.srs"},
+	}
+}
+
+// AutoLists are the tags of the auto-lists kept in rules/.
+func AutoLists() []string {
+	srcs := AutoListSources()
+	out := make([]string, len(srcs))
+	for i, s := range srcs {
+		out[i] = s.Tag
+	}
+	return out
+}
+
+// ValidSRS reports whether raw begins with sing-box's binary rule-set header.
+func ValidSRS(raw []byte) bool {
+	return len(raw) >= 4 && raw[0] == 'S' && raw[1] == 'R' && raw[2] == 'S' && raw[3] >= 1 && raw[3] <= 16
+}
+
+// AutoListFile is where a compiled auto-list lives on disk.
 func AutoListFile(rulesDir, tag string) string { return filepath.Join(rulesDir, tag+".srs") }
 
 // WriteAutoLists puts the built-in copies of the auto lists into rulesDir

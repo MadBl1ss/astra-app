@@ -218,33 +218,22 @@
         "path": "rules/servers-dns.json"
       },
       {
-        "type": "remote",
+        "type": "local",
         "tag": "itdog-inside",
         "format": "binary",
-        "url": "https://github.com/itdoginfo/allow-domains/releases/latest/download/russia_inside.srs",
-        "initial_path": "rules/itdog-inside.srs",
-        "update_interval": "1d"
+        "path": "rules/itdog-inside.srs"
       },
       {
-        "type": "remote",
+        "type": "local",
         "tag": "itdog-google-ai",
         "format": "binary",
-        "url": "https://github.com/itdoginfo/allow-domains/releases/latest/download/google_ai.srs",
-        "initial_path": "rules/itdog-google-ai.srs",
-        "update_interval": "1d"
+        "path": "rules/itdog-google-ai.srs"
       }
     ],
     "final": "direct",
     "auto_detect_interface": true,
-    "default_domain_resolver": "dns-direct",
-    "default_http_client": "rule-sets"
+    "default_domain_resolver": "dns-direct"
   },
-  "http_clients": [
-    {
-      "tag": "rule-sets",
-      "detour": "proxy"
-    }
-  ],
   "experimental": {
     "cache_file": {
       "enabled": true,
