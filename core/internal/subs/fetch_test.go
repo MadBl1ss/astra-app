@@ -85,10 +85,10 @@ func TestSplitLinksPlainAndBase64(t *testing.T) {
 		base64.StdEncoding.EncodeToString([]byte("Из тела")) +
 		"\nvless://id@a.example.com:443#A\n\nss://x@b.example.com:1#B\n"
 	for name, body := range map[string]string{
-		"текст":                       plain,
-		"base64":                      base64.StdEncoding.EncodeToString([]byte(plain)),
-		"base64 без паддинга":         base64.RawStdEncoding.EncodeToString([]byte(plain)),
-		"base64 url-safe":             base64.URLEncoding.EncodeToString([]byte(plain)),
+		"текст":               plain,
+		"base64":              base64.StdEncoding.EncodeToString([]byte(plain)),
+		"base64 без паддинга": base64.RawStdEncoding.EncodeToString([]byte(plain)),
+		"base64 url-safe":     base64.URLEncoding.EncodeToString([]byte(plain)),
 		"base64 url-safe без паддинга": base64.RawURLEncoding.EncodeToString([]byte(plain)),
 	} {
 		got, title, _ := splitLinksAndMeta(body)
@@ -109,6 +109,14 @@ func TestParseUserInfo(t *testing.T) {
 	info := ParseUserInfo("upload=5; download=7; total=0; expire=0")
 	if info == nil || *info.Used != 12 || info.Total != nil || info.Expire != nil {
 		t.Errorf("безлимит: %+v", info)
+	}
+	// +Inf, NaN, and overflowing floats must be rejected instead of overflowing int64.
+	if got := ParseUserInfo("upload=+Inf; download=NaN; total=1e30; expire=Inf"); got != nil {
+		t.Errorf("+Inf/NaN/overflow must yield nil, got %+v", got)
+	}
+	partial := ParseUserInfo("upload=+Inf; download=500; total=1000; expire=NaN")
+	if partial == nil || partial.Used == nil || *partial.Used != 500 || partial.Total == nil || *partial.Total != 1000 || partial.Expire != nil {
+		t.Errorf("partial finite UserInfo: %+v", partial)
 	}
 }
 
@@ -282,5 +290,35 @@ func TestFetchFollowsARedirectToAnAppLink(t *testing.T) {
 	if _, err := Fetch(ctx, srv.Client(), srv.URL+"/loop", "abcdef0123456789"); err == nil ||
 		!strings.Contains(err.Error(), "отправил в приложение") {
 		t.Errorf("переадресация по кругу: %v", err)
+	}
+}
+
+func TestFetchKeepsNonXrayFallbackConfigWhenXrayJSONAlsoServed(t *testing.T) {
+	const uuid = "11111111-1111-4111-8111-111111111111"
+	sbBody := `{"outbounds":[{"type":"vless","tag":"🇩🇪 SB","server":"sb.example.com","server_port":443,"uuid":"` + uuid + `","tls":{"enabled":true,"server_name":"sb.example.com"}}]}`
+	xrBody := `[{"remarks":"🇩🇪 XR","outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"xr.example.com","port":443,"users":[{"id":"` + uuid + `","encryption":"none"}]}]},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"xr.example.com"}}}]}]`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() == "sing-box" {
+			w.Header().Set("profile-title", "Panel SB")
+			fmt.Fprint(w, sbBody)
+			return
+		}
+		fmt.Fprint(w, xrBody)
+	}))
+	defer srv.Close()
+
+	got, err := Fetch(context.Background(), srv.Client(), srv.URL, "abcdef0123456789")
+	if err != nil {
+		t.Fatalf("Fetch mixed config agents: %v", err)
+	}
+	if f, _ := DetectBodyFormat(got.RawBody); f != FormatXrayJSON {
+		t.Errorf("RawBody format = %q, want xray-json", f)
+	}
+	if f, _ := DetectBodyFormat(got.FallbackRawBody); f != FormatSingBoxJSON {
+		t.Errorf("FallbackRawBody format = %q, want sing-box-json", f)
+	}
+	if got.Title != "Panel SB" {
+		t.Errorf("Title from fallback config lost: %q", got.Title)
 	}
 }

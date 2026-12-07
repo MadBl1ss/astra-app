@@ -226,7 +226,7 @@ func TestParseLinksStableUnderShuffle(t *testing.T) {
 
 func TestParseLinksRoutesToXray(t *testing.T) {
 	links := []string{
-		"vless://id@r.example.com:443?security=reality&sni=a&pbk=K#%F0%9F%87%A9%F0%9F%87%AA%20R",
+		"vless://id@r.example.com:443?security=reality&sni=a&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA#%F0%9F%87%A9%F0%9F%87%AA%20R",
 		"vless://id@x.example.com:443?security=tls&type=xhttp#%F0%9F%87%B1%F0%9F%87%BB%20X",
 		"vless://id@w.example.com:443?security=tls&type=ws#%F0%9F%87%B3%F0%9F%87%B1%20W",
 	}

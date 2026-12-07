@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"regexp"
 	"runtime"
@@ -21,6 +22,14 @@ const FetchTimeout = 25 * time.Second
 // Fetched is what one subscription download brought.
 type Fetched struct {
 	Links []string
+	// RawBody carries a structured subscription config (Xray JSON, sing-box
+	// JSON, or Clash/Mihomo YAML) when the panel served a config instead of a
+	// plain share-link list.
+	RawBody string
+	// FallbackRawBody carries an alternative non-Xray structured config
+	// (sing-box JSON or Clash YAML) received under another User-Agent when
+	// RawBody is Xray JSON, so machines without xray.exe can still import.
+	FallbackRawBody string
 	// Title is the panel's name for the subscription (header profile-title),
 	// "" when it sends none.
 	Title string
@@ -80,7 +89,7 @@ func Fetch(ctx context.Context, hc *http.Client, subURL, hwid string) (Fetched, 
 // Errors are Russian texts: they end up in the subscription's "error" field.
 func FetchWithFallback(ctx context.Context, hc *http.Client, subURL, fallbackURL, hwid string) (Fetched, error) {
 	out, err := fetchOne(ctx, hc, subURL, hwid)
-	if err == nil || fallbackURL == "" || fallbackURL == subURL || !shouldTryFallbackURL(err) {
+	if err == nil || fallbackURL == "" || fallbackURL == subURL || ctx.Err() != nil || !shouldTryFallbackURL(err) {
 		return out, err
 	}
 	fb, fberr := fetchOne(ctx, hc, fallbackURL, hwid)
@@ -91,9 +100,14 @@ func FetchWithFallback(ctx context.Context, hc *http.Client, subURL, fallbackURL
 }
 
 func shouldTryFallbackURL(err error) bool {
+	if errors.Is(err, errNoSubOnPage) {
+		// An ISP block page on the primary domain looks like an HTML page
+		// without subscription buttons; the mirror may still be reachable.
+		return true
+	}
 	var st *statusError
 	if errors.As(err, &st) {
-		return st.code >= 500
+		return st.code >= 500 || st.code == http.StatusUnavailableForLegalReasons
 	}
 	// Network errors and timeouts justify trying the backup mirror; client
 	// refusals (encrypted, device limit, bad link) do not.
@@ -116,32 +130,35 @@ func fetchOne(ctx context.Context, hc *http.Client, subURL, hwid string) (Fetche
 	defer cancel()
 	hc = stopAtApps(hc)
 
-	addr, agentIdx, pageTried := subURL, 0, false
+	addr, agentIdx, pageTried, appFollowed := subURL, 0, false, false
 	var encErr error
 	var lastReply *reply
+	var bestConfig *reply
+	var fallbackConfig *reply
 	for {
 		r, err := get(ctx, hc, addr, fetchAgents[agentIdx], hwid)
-		if !pageTried && addr == subURL && agentIdx == 0 && mayBePage(r, err) {
+		if !pageTried && agentIdx == 0 && mayBePage(r, err) {
 			pageTried = true
-			found, perr := fromWebPage(ctx, hc, subURL)
-			if perr == nil {
+			found, perr := fromWebPage(ctx, hc, addr)
+			if perr == nil && found != subURL && found != addr {
 				addr, agentIdx, out.MovedTo = found, 0, found
-				encErr, lastReply = nil, nil
+				encErr, lastReply, bestConfig, fallbackConfig = nil, nil, nil, nil
 				continue
 			}
 			var enc *EncryptedError
-			if errors.As(perr, &enc) || strings.Contains(perr.Error(), "зашифрованной") {
+			if errors.As(perr, &enc) || (perr != nil && strings.Contains(perr.Error(), "зашифрованной")) {
 				encErr = perr
 			}
 		}
 
 		if err == nil && r.appLink != "" {
 			u, uerr := Unwrap(r.appLink)
-			if uerr != nil || out.MovedTo != "" {
+			if uerr != nil || appFollowed || u.URL == subURL || u.URL == addr {
 				return out, appLinkError(uerr)
 			}
+			appFollowed = true
 			addr, agentIdx, out.MovedTo = u.URL, 0, u.URL
-			encErr, lastReply = nil, nil
+			encErr, lastReply, bestConfig, fallbackConfig = nil, nil, nil, nil
 			continue
 		}
 
@@ -156,6 +173,22 @@ func fetchOne(ctx context.Context, hc *http.Client, subURL, hwid string) (Fetche
 			lastReply = &cp
 		}
 
+		if err == nil && r.config && r.rawBody != "" {
+			if hasUsableConfig(r.rawBody, true) {
+				// Keep a valid structured config (Xray JSON, sing-box JSON, or
+				// Clash YAML) while still trying fallback agents for a plain URI
+				// list; prefer Xray JSON if multiple config formats appear.
+				if bestConfig == nil || (bestConfig.format != FormatXrayJSON && r.format == FormatXrayJSON) {
+					cp := r
+					bestConfig = &cp
+				}
+			}
+			if r.format != FormatXrayJSON && fallbackConfig == nil && hasUsableConfig(r.rawBody, false) {
+				cp := r
+				fallbackConfig = &cp
+			}
+		}
+
 		if r.encryptedBody && encErr == nil {
 			encErr = errors.New("провайдер зашифровал содержимое подписки для приложения Happ — попроси у него обычную ссылку подписки (например, для v2rayN)")
 		}
@@ -165,15 +198,32 @@ func fetchOne(ctx context.Context, hc *http.Client, subURL, hwid string) (Fetche
 			continue
 		}
 
-		var st *statusError
-		if errors.As(err, &st) && out.MovedTo != "" && (st.code == http.StatusNotFound || st.code == http.StatusForbidden) {
-			// The page or the redirect worked, so the address is real. Panels
-			// that hide the device limit answer a device over it this way.
-			return out, fmt.Errorf("%w; так бывает, когда лимит устройств подписки уже занят — удали старое устройство в боте провайдера", err)
+		if bestConfig == nil {
+			bestConfig = fallbackConfig
 		}
+		if bestConfig != nil {
+			out.RawBody, out.Title, out.Info = bestConfig.rawBody, bestConfig.title, bestConfig.info
+			if fallbackConfig != nil && fallbackConfig.rawBody != bestConfig.rawBody {
+				out.FallbackRawBody = fallbackConfig.rawBody
+				if out.Title == "" {
+					out.Title = fallbackConfig.title
+				}
+				if out.Info == nil {
+					out.Info = fallbackConfig.info
+				}
+			}
+			return out, nil
+		}
+
+		var st *statusError
 		if err != nil {
-			if encErr != nil && (errors.As(err, &st) && (st.code == http.StatusNotFound || st.code == http.StatusForbidden)) {
+			if encErr != nil && errors.As(err, &st) && (st.code == http.StatusNotFound || st.code == http.StatusForbidden) {
 				return out, encErr
+			}
+			if errors.As(err, &st) && out.MovedTo != "" && (st.code == http.StatusNotFound || st.code == http.StatusForbidden) {
+				// The page or the redirect worked, so the address is real. Panels
+				// that hide the device limit answer a device over it this way.
+				return out, fmt.Errorf("%w; так бывает, когда лимит устройств подписки уже занят — удали старое устройство в боте провайдера", err)
 			}
 			return out, err
 		}
@@ -211,10 +261,14 @@ func shouldRetryAgent(r reply, err error) bool {
 	return r.config || r.page || r.encryptedBody || !hasUsableLink(r.links)
 }
 
-// hasUsableLink reports whether links contains at least one share link that
-// does not look like a provider stub (host 0.0.0.0 or port 0/1).
+// hasUsableLink reports whether links contains at least one supported server
+// share link that does not look like a provider stub (host 0.0.0.0 or port 0/1).
 func hasUsableLink(links []string) bool {
 	for _, ln := range links {
+		scheme, _, ok := splitScheme(cleanLinkInput(ln))
+		if !ok || !serverSchemes[scheme] {
+			continue
+		}
 		if !isStubLink(ln) {
 			return true
 		}
@@ -223,18 +277,37 @@ func hasUsableLink(links []string) bool {
 }
 
 func isStubLink(ln string) bool {
-	base, _, _ := strings.Cut(ln, "#")
+	ln = cleanLinkInput(ln)
+	scheme, rest, _ := strings.Cut(ln, "://")
+	scheme = strings.ToLower(scheme)
+	if scheme == "vmess" {
+		return isVMessStub(ln)
+	}
+	base, _, _ := strings.Cut(rest, "#")
 	base, _, _ = strings.Cut(base, "?")
 	_, afterAt, ok := cutLast(base, "@")
 	if !ok {
+		switch scheme {
+		case "ss":
+			// Legacy ss://base64(method:pass@host:port) carries host:port inside base64.
+			if dec, err := decodeB64(strings.TrimSuffix(base, "/")); err == nil {
+				_, afterAt, ok = cutLast(dec, "@")
+			}
+		case "socks", "socks5":
+			// Authless socks5://host:port carries no "@".
+			afterAt, ok = base, true
+		}
+	}
+	if !ok {
 		return false
 	}
-	afterAt = strings.TrimSuffix(afterAt, "/")
-	if strings.HasPrefix(afterAt, "0.0.0.0:") || afterAt == "0.0.0.0" {
+	hostport, _, _ := strings.Cut(afterAt, "/")
+	if hostport == "0.0.0.0" || strings.HasPrefix(hostport, "0.0.0.0:") ||
+		hostport == "[::]" || strings.HasPrefix(hostport, "[::]:") {
 		return true
 	}
-	if idx := strings.LastIndex(afterAt, ":"); idx >= 0 {
-		if p, err := strconv.Atoi(afterAt[idx+1:]); err == nil && p < 2 {
+	if idx := strings.LastIndex(hostport, ":"); idx >= 0 && !strings.Contains(hostport[idx:], "]") {
+		if p, err := strconv.Atoi(hostport[idx+1:]); err == nil && p < 2 {
 			return true
 		}
 	}
@@ -269,9 +342,11 @@ func (e *statusError) Error() string {
 
 // reply is one answer of the subscription server.
 type reply struct {
-	links []string
-	title string
-	info  *UserInfo
+	links   []string
+	rawBody string
+	format  BodyFormat
+	title   string
+	info    *UserInfo
 	// appLink is where a redirect pointed when it pointed at an app.
 	appLink string
 	// config: a whole client config (JSON or Clash YAML) came instead of the list.
@@ -316,10 +391,10 @@ func get(ctx context.Context, hc *http.Client, addr, agent, hwid string) (reply,
 	}
 	// Check HWID error headers before StatusCode >= 400: panels frequently
 	// pair x-hwid-max-devices-reached with HTTP 403/404/429.
-	if resp.Header.Get("x-hwid-max-devices-reached") == "true" {
+	if isTruthy(resp.Header.Get("x-hwid-max-devices-reached")) {
 		return r, errors.New("лимит устройств исчерпан — удали старое устройство в боте провайдера")
 	}
-	if resp.Header.Get("x-hwid-not-supported") == "true" {
+	if isTruthy(resp.Header.Get("x-hwid-not-supported")) {
 		r.hwidUnsupported = true
 		return r, errors.New("провайдер не принял это устройство")
 	}
@@ -335,18 +410,27 @@ func get(ctx context.Context, hc *http.Client, addr, agent, hwid string) (reply,
 		return r, errors.New("ответ сервера подписки оборвался")
 	}
 
-	// A list is base64 or lines of links; neither starts with a bracket or
-	// Clash YAML keys. A config or an HTML page must not pass for share links.
 	text := strings.TrimSpace(strings.TrimPrefix(string(body), "\uFEFF"))
-	switch {
-	case strings.HasPrefix(text, "{") || strings.HasPrefix(text, "["):
-		r.config = true
-	case strings.HasPrefix(text, "<"):
+	kind, decoded := DetectBodyFormat(text)
+	switch kind {
+	case FormatHTML:
 		r.page = true
-	case looksLikeClashYAML(text):
+	case FormatXrayJSON, FormatSingBoxJSON, FormatClashYAML:
 		r.config = true
+		r.format = kind
+		r.rawBody = decoded
+		if kind == FormatClashYAML {
+			_, r.title, r.info = splitLinksAndMeta(decoded)
+		}
+	case FormatLinks:
+		r.links, r.title, r.info = splitLinksAndMeta(decoded)
 	default:
-		r.links, r.title, r.info = splitLinksAndMeta(text)
+		st := strings.TrimSpace(stripJSONC(text))
+		if strings.HasPrefix(st, "{") || strings.HasPrefix(st, "[") {
+			r.config = true
+		} else {
+			r.links, r.title, r.info = splitLinksAndMeta(text)
+		}
 	}
 	if h := decodeTitle(resp.Header.Get("profile-title")); h != "" {
 		r.title = h
@@ -357,15 +441,17 @@ func get(ctx context.Context, hc *http.Client, addr, agent, hwid string) (reply,
 	return r, nil
 }
 
-// looksLikeClashYAML recognizes a Clash/Mihomo YAML config so Fetch can ask
-// the panel again with a plain-list User-Agent.
+// looksLikeClashYAML recognizes a Clash/Mihomo YAML config with a top-level
+// "proxies:" key so DetectBodyFormat and Fetch handle it accurately.
 func looksLikeClashYAML(text string) bool {
-	if strings.Contains(text, "://") && !strings.Contains(text, "\nproxies:") && !strings.HasPrefix(text, "proxies:") {
-		return false
-	}
 	for _, ln := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		if strings.TrimSpace(ln) == "proxies:" {
-			return true
+		for _, key := range []string{"proxies:", `"proxies":`, `'proxies':`} {
+			if rest, ok := strings.CutPrefix(ln, key); ok {
+				rest = strings.TrimSpace(rest)
+				if rest == "" || strings.HasPrefix(rest, "#") || strings.HasPrefix(rest, "[") {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -459,8 +545,8 @@ func decodeSubBodyB64(s string) (string, bool) {
 // "base64:<utf-8 text>" because headers cannot carry Cyrillic.
 func decodeTitle(h string) string {
 	h = strings.TrimSpace(h)
-	if rest, ok := strings.CutPrefix(h, "base64:"); ok {
-		if dec, err := decodeB64(rest); err == nil {
+	if len(h) >= 7 && strings.EqualFold(h[:7], "base64:") {
+		if dec, err := decodeB64(h[7:]); err == nil {
 			h = strings.TrimSpace(dec)
 		}
 	}
@@ -476,14 +562,20 @@ func ParseUserInfo(h string) *UserInfo {
 	if strings.TrimSpace(h) == "" {
 		return nil
 	}
+	// 2^63 is exact in float64; any non-negative finite float64 strictly below
+	// it converts to int64 without overflowing to math.MinInt64.
+	const maxSafeFloatInt64 = float64(1 << 63)
 	vals := map[string]int64{}
 	for _, part := range strings.Split(h, ";") {
 		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
 		if !ok {
 			continue
 		}
-		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n >= 0 {
+		v = strings.TrimSpace(v)
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
 			vals[strings.ToLower(strings.TrimSpace(k))] = n
+		} else if f, ferr := strconv.ParseFloat(v, 64); ferr == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 && f < maxSafeFloatInt64 {
+			vals[strings.ToLower(strings.TrimSpace(k))] = int64(f)
 		}
 	}
 	if len(vals) == 0 {
@@ -493,7 +585,13 @@ func ParseUserInfo(h string) *UserInfo {
 	_, hasUp := vals["upload"]
 	_, hasDown := vals["download"]
 	if hasUp || hasDown {
-		used := vals["upload"] + vals["download"]
+		up, down := vals["upload"], vals["download"]
+		var used int64
+		if up > math.MaxInt64-down {
+			used = math.MaxInt64
+		} else {
+			used = up + down
+		}
 		info.Used = &used
 	}
 	if t := vals["total"]; t > 0 {

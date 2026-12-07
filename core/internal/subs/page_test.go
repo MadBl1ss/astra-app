@@ -147,3 +147,81 @@ func TestSubFromPageDecodesJSONEscapesAndJSFallback(t *testing.T) {
 		t.Errorf("страница только с шифрованными кнопками: %v", err)
 	}
 }
+
+func TestFetchAppLinkRedirectToWebLandingPage(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		browser := r.Header.Get("Sec-Fetch-Mode") == "navigate"
+		switch r.URL.Path {
+		case "/redir":
+			http.Redirect(w, r, "happ://add/"+srv.URL+"/landing", http.StatusFound)
+		case "/landing":
+			fmt.Fprint(w, subPage(srv.URL+"/sub/final"))
+		case "/sub/final":
+			if r.Header.Get("x-hwid") == "" || browser {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, "trojan://pw@final.example.com:443#DE\n")
+		case "/redir-loop":
+			http.Redirect(w, r, "happ://add/"+srv.URL+"/landing-loop", http.StatusFound)
+		case "/landing-loop":
+			fmt.Fprint(w, subPage(srv.URL+"/redir-loop"))
+		case "/redir-404-page":
+			http.Redirect(w, r, "happ://add/"+srv.URL+"/short-404", http.StatusFound)
+		case "/short-404":
+			if !browser {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			fmt.Fprint(w, subPage(srv.URL+"/sub/final"))
+		case "/redir-enc-404":
+			http.Redirect(w, r, "happ://add/"+srv.URL+"/short-enc-404", http.StatusFound)
+		case "/short-enc-404":
+			if !browser {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			fmt.Fprint(w, `<!doctype html><html><body><a href="incy://crypt1/QUJDREVGR0hJSktMTU5PUA">INCY</a></body></html>`)
+		case "/page-to-app":
+			fmt.Fprint(w, subPage(srv.URL+"/app-step"))
+		case "/app-step":
+			http.Redirect(w, r, "happ://add/"+srv.URL+"/sub/final", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	got, err := Fetch(context.Background(), srv.Client(), srv.URL+"/redir", "abcdef0123456789")
+	if err != nil {
+		t.Fatalf("app-link redirect to landing page failed: %v", err)
+	}
+	if got.MovedTo != srv.URL+"/sub/final" || len(got.Links) != 1 || !strings.Contains(got.Links[0], "final.example.com") {
+		t.Errorf("unexpected result: %+v", got)
+	}
+
+	// App-link redirect -> target answers 404 to app UA and HTML landing page to browser.
+	got404, err := Fetch(context.Background(), srv.Client(), srv.URL+"/redir-404-page", "abcdef0123456789")
+	if err != nil || got404.MovedTo != srv.URL+"/sub/final" || len(got404.Links) != 1 {
+		t.Errorf("app-link -> 404 browser landing page: got=%+v err=%v", got404, err)
+	}
+
+	// App-link redirect -> 404 to app UA, encrypted-only landing page to browser -> must report
+	// EncryptedError rather than misdiagnosing as a 404 device limit.
+	if _, err := Fetch(context.Background(), srv.Client(), srv.URL+"/redir-enc-404", "abcdef0123456789"); err == nil ||
+		!strings.Contains(err.Error(), "зашифрованной для приложения INCY") {
+		t.Errorf("app-link -> 404 encrypted-only page: want INCY encryption error, got %v", err)
+	}
+
+	// Reverse chain: landing page -> short URL -> app-link redirect -> real subscription.
+	gotRev, err := Fetch(context.Background(), srv.Client(), srv.URL+"/page-to-app", "abcdef0123456789")
+	if err != nil || gotRev.MovedTo != srv.URL+"/sub/final" || len(gotRev.Links) != 1 {
+		t.Errorf("landing page -> app-link redirect: got=%+v err=%v", gotRev, err)
+	}
+
+	// Cycle guard: app-link redirect -> landing page pointing back to original URL must terminate.
+	if _, err := Fetch(context.Background(), srv.Client(), srv.URL+"/redir-loop", "abcdef0123456789"); err == nil {
+		t.Error("expected error on app-link -> page -> original URL loop")
+	}
+}

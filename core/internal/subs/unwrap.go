@@ -24,7 +24,7 @@ const maxWraps = 4
 var (
 	ErrNotSubLink   = errors.New("Это не похоже на ссылку подписки. Скопируй её у провайдера целиком: она начинается с https:// или с названия приложения, например happ://.")
 	ErrNoSubInside  = errors.New("В этой ссылке не нашлось адреса подписки. Попроси у провайдера обычную ссылку подписки — она начинается с https://.")
-	ErrServerInside = errors.New("В этой ссылке один сервер, а не подписка. Попроси у провайдера ссылку подписки или ссылку самого сервера — она начинается с vless://, trojan://, ss:// или hysteria2://.")
+	ErrServerInside = errors.New("В этой ссылке один сервер, а не подписка. Попроси у провайдера ссылку подписки или ссылку самого сервера — она начинается с vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls://, wireguard:// или socks5://.")
 )
 
 // EncryptedError is a link the provider encrypted so that only its own app
@@ -124,29 +124,36 @@ func Unwrap(raw string) (Unwrapped, error) {
 // does not resolve to a known server scheme.
 func UnwrapServer(raw string) (string, bool) {
 	link := cleanLinkInput(raw)
+	outerName := ""
 	for wraps := 0; ; wraps++ {
 		scheme, rest, ok := splitScheme(link)
 		if !ok {
 			return "", false
 		}
 		if serverSchemes[scheme] {
+			if outerName != "" && !strings.Contains(link, "#") {
+				link += "#" + outerName
+			}
 			return link, true
 		}
 		if wraps == maxWraps {
 			return "", false
 		}
-		var inner string
+		var inner, name string
 		if scheme == "http" || scheme == "https" {
-			inner, _, _ = fromPage(link)
+			inner, name, _ = fromPage(link)
 			if inner == "" {
 				return "", false
 			}
 		} else {
 			var err error
-			inner, _, _, err = fromApp(scheme, rest)
+			inner, name, _, err = fromApp(scheme, rest)
 			if err != nil {
 				return "", false
 			}
+		}
+		if outerName == "" && name != "" {
+			outerName = name
 		}
 		link = inner
 	}

@@ -3,7 +3,7 @@
 // incy://add/vless://…) go to subs.addLink; everything else with a scheme goes
 // to subs.add, where the daemon unwraps subscriptions or explains why it cannot.
 
-const SUPPORTED_SERVER = /^(vless|trojan|ss|hysteria2|hy2):\/\/\S+/i;
+const SUPPORTED_SERVER = /^(vless|vmess|trojan|ss|hysteria2|hy2|socks|socks5|wireguard|wg|tuic|anytls):\/\/\S+/i;
 const ANY_LINK = /^[a-z][a-z0-9+.-]*:\/\/\S/i;
 const LINK_PARAMS = ['url', 'link', 'sub', 'config', 'redirect', 'redirect_to'];
 const MAX_WRAPS = 4;
@@ -50,9 +50,10 @@ export function linkKind(value: string): LinkKind | null {
 function innerFromPage(link: string): string | null {
   try {
     const u = new URL(link);
+    const outerHash = u.hash;
     for (const k of LINK_PARAMS) {
       const cand = decodeInner(u.searchParams.get(k) ?? '');
-      if (cand) return cand;
+      if (cand) return outerHash && !cand.includes('#') ? cand + outerHash : cand;
     }
   } catch {
     // Ignore malformed URLs.
@@ -73,10 +74,18 @@ function innerFromApp(rest: string): string | null {
   if (q >= 0) {
     const tail = after.slice(q + 1);
     const hash = tail.indexOf('#');
+    const outerHash = hash >= 0 ? tail.slice(hash) : '';
     const params = new URLSearchParams(hash >= 0 ? tail.slice(0, hash) : tail);
+    const outerName = (params.get('name') ?? '').trim();
     for (const k of LINK_PARAMS) {
       const cand = decodeInner(params.get(k) ?? '');
-      if (cand) return cand;
+      if (cand) {
+        if (!cand.includes('#')) {
+          if (outerName) return cand + '#' + outerName;
+          if (outerHash) return cand + outerHash;
+        }
+        return cand;
+      }
     }
   }
   return decodeInner(rest);
@@ -88,10 +97,11 @@ function decodeInner(raw: string): string | null {
   if (looksLikeLink(v)) return v;
   const hash = v.indexOf('#');
   const body = hash >= 0 ? v.slice(0, hash) : v;
+  const tailHash = hash >= 0 ? v.slice(hash) : '';
   if (body.includes('%')) {
     try {
       const s = decodeURIComponent(body);
-      if (looksLikeLink(s)) return hash >= 0 ? s + v.slice(hash) : s;
+      if (looksLikeLink(s)) return tailHash && !s.includes('#') ? s + tailHash : s;
     } catch {
       // Not percent-encoded.
     }
@@ -103,7 +113,7 @@ function decodeInner(raw: string): string | null {
       const s = new TextDecoder('utf-8', { fatal: true })
         .decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)))
         .trim();
-      if (looksLikeLink(s)) return s;
+      if (looksLikeLink(s)) return tailHash && !s.includes('#') ? s + tailHash : s;
     } catch {
       // Not base64.
     }

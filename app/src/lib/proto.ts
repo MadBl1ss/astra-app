@@ -184,7 +184,7 @@ export interface Server {
   name: string;
   country: string | null;
   sub: string;
-  protocol: 'vless' | 'trojan' | 'shadowsocks' | 'hysteria2';
+  protocol: 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'hysteria2' | 'tuic' | 'anytls' | 'wireguard' | 'socks';
   via: 'sing-box' | 'xray';
   host: string;
   favorite: boolean;

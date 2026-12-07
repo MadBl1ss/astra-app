@@ -899,11 +899,23 @@ export class MockTransport implements Transport {
     const clean = unwrapServerLink(link ?? '') ?? (link ?? '').trim();
     const base = clean.split('#')[0] ?? '';
     if (/\s/.test(base)) throw new RpcError(ErrorCode.invalid, text.notLink);
-    const scheme = /^(vless|trojan|ss|hysteria2|hy2):\/\/(?:[^@\s]*@)?([^:/?#\s]+)/i.exec(base);
+    const scheme = /^(vless|vmess|trojan|ss|hysteria2|hy2|socks|socks5|wireguard|wg|tuic|anytls):\/\/(?:[^@\s]*@)?([^:/?#\s]+)/i.exec(base);
     if (!scheme) throw new RpcError(ErrorCode.invalid, text.notLink);
-    const protocol = ({ vless: 'vless', trojan: 'trojan', ss: 'shadowsocks', hysteria2: 'hysteria2', hy2: 'hysteria2' } as const)[
-      scheme[1]!.toLowerCase() as 'vless'
-    ];
+    const protocolMap: Record<string, Server['protocol']> = {
+      vless: 'vless',
+      vmess: 'vmess',
+      trojan: 'trojan',
+      ss: 'shadowsocks',
+      hysteria2: 'hysteria2',
+      hy2: 'hysteria2',
+      socks: 'socks',
+      socks5: 'socks',
+      wireguard: 'wireguard',
+      wg: 'wireguard',
+      tuic: 'tuic',
+      anytls: 'anytls',
+    };
+    const protocol = protocolMap[scheme[1]!.toLowerCase()] ?? 'vless';
     let label = text.linkName;
     const hash = clean.indexOf('#');
     if (hash >= 0) {

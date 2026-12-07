@@ -230,10 +230,13 @@ func Build(in Input) ([]byte, error) {
 	}
 	cfg["inbounds"] = inbounds
 
-	// Outbounds: the selector, the servers, direct.
+	// Outbounds: the selector, the servers, direct. WireGuard lives in
+	// top-level "endpoints" since sing-box 1.11, while its tag still participates
+	// in the selector and gate rules.
 	selected := in.Servers[0].ID
 	tags := make([]any, 0, len(in.Servers))
 	servers := make([]any, 0, len(in.Servers))
+	var endpoints []any
 	for _, s := range in.Servers {
 		if s.ID == in.Selected {
 			selected = s.ID
@@ -245,6 +248,10 @@ func Build(in Input) ([]byte, error) {
 		}
 		if len(s.Outbound) == 0 {
 			return nil, fmt.Errorf("server %s has no outbound", s.ID)
+		}
+		if isEndpoint(s.Outbound) {
+			endpoints = append(endpoints, s.Outbound)
+			continue
 		}
 		servers = append(servers, s.Outbound)
 	}
@@ -261,6 +268,9 @@ func Build(in Input) ([]byte, error) {
 		outbounds = append(outbounds, ob)
 	}
 	cfg["outbounds"] = outbounds
+	if len(endpoints) > 0 {
+		cfg["endpoints"] = endpoints
+	}
 
 	// DNS rules that depend on the input.
 	dns := cfg["dns"].(map[string]any)
@@ -349,6 +359,18 @@ func firstOnly(v any) any {
 		return list[:1]
 	}
 	return v
+}
+
+// isEndpoint reports whether a sing-box server JSON belongs in top-level
+// "endpoints" (such as WireGuard in sing-box 1.11+) rather than "outbounds".
+func isEndpoint(raw json.RawMessage) bool {
+	var head struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &head) != nil {
+		return false
+	}
+	return head.Type == "wireguard"
 }
 
 // AutoListSource describes one built-in auto-list and where fresh compiled
@@ -485,6 +507,7 @@ func BuildProbe(servers []Server, controller, secret string, g *Gate) ([]byte, e
 	}
 	tags := make([]any, 0, len(servers))
 	outbounds := []any{nil} // the selector goes first, filled in below
+	var endpoints []any
 	for _, s := range servers {
 		tags = append(tags, s.ID)
 		if s.XrayPort > 0 {
@@ -493,6 +516,10 @@ func BuildProbe(servers []Server, controller, secret string, g *Gate) ([]byte, e
 		}
 		if len(s.Outbound) == 0 {
 			return nil, fmt.Errorf("server %s has no outbound", s.ID)
+		}
+		if isEndpoint(s.Outbound) {
+			endpoints = append(endpoints, s.Outbound)
+			continue
 		}
 		outbounds = append(outbounds, s.Outbound)
 	}
@@ -517,6 +544,9 @@ func BuildProbe(servers []Server, controller, secret string, g *Gate) ([]byte, e
 		"experimental": map[string]any{
 			"clash_api": map[string]any{"external_controller": controller, "secret": secret, "default_mode": ClashRule},
 		},
+	}
+	if len(endpoints) > 0 {
+		cfg["endpoints"] = endpoints
 	}
 	if g != nil {
 		ib, rules := gate(g, servers)

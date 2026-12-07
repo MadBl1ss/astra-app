@@ -20,6 +20,31 @@ test('a server link goes to subs.addLink, any other link to subs.add', () => {
   assert.equal(linkKind('https://panel.example.com/redirect?link=' + enc('happ://add/' + srv)), 'server');
   assert.equal(unwrapServerLink('happ://add/' + srv), srv);
   assert.equal(linkKind('  HY2://pw@vpn.example.com:443 '), 'server');
+  assert.equal(linkKind('vmess://' + b64('{"add":"v.example.com","port":"443","id":"uuid"}')), 'server');
+  assert.equal(linkKind('happ://add/vmess://' + b64('{"add":"v.example.com","port":"443","id":"uuid"}')), 'server');
+  assert.equal(linkKind('socks5://user:pass@s.example.com:1080#Socks'), 'server');
+  assert.equal(linkKind('socks://' + b64('user:pass') + '@s.example.com:1080#Socks'), 'server');
+  assert.equal(linkKind('wireguard://privkey@wg.example.com:51820?publickey=pub&address=10.0.0.2/32#WG'), 'server');
+  assert.equal(linkKind('wg://privkey@wg.example.com:51820?publickey=pub&address=10.0.0.2/32#WG'), 'server');
+  assert.equal(linkKind('tuic://uuid:pass@t.example.com:443?sni=t.example.com#TUIC'), 'server');
+  assert.equal(linkKind('anytls://pass@a.example.com:443?sni=a.example.com#AnyTLS'), 'server');
+  assert.equal(
+    unwrapServerLink('https://panel.example.com/redirect?link=happ://add/vless://id@vpn.example.com:443#DE 1'),
+    'vless://id@vpn.example.com:443#DE%201',
+  );
+  assert.equal(
+    unwrapServerLink('incy://import/' + b64('vless://id@vpn.example.com:443') + '#MySrv'),
+    'vless://id@vpn.example.com:443#MySrv',
+  );
+  assert.equal(
+    unwrapServerLink('v2rayng://import?url=' + enc('vless://id@vpn.example.com:443') + '#OuterName'),
+    'vless://id@vpn.example.com:443#OuterName',
+  );
+  assert.equal(
+    unwrapServerLink('https://panel.example.com/redirect?link=' + enc('incy://import/' + b64('vless://id@vpn.example.com:443')) + '#Nested'),
+    'vless://id@vpn.example.com:443#Nested',
+  );
+  assert.deepEqual(unwrapSubLink('happ://add/' + SUB + '%23EncodedName'), { ok: true, url: SUB, name: 'EncodedName' });
   assert.equal(linkKind(SUB), 'sub');
   assert.equal(linkKind('happ://add/' + SUB), 'sub');
   assert.equal(linkKind('happ://crypt5/QUJDREVG'), 'sub');

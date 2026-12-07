@@ -83,9 +83,9 @@ var pageApps = map[string]bool{
 }
 
 var (
-	// jsSubVar matches common subscription-URL assignments on provider
-	// landing pages whose app buttons are assembled in JS or encrypted.
-	jsSubVar = regexp.MustCompile(`(?i)\b(?:subscription_?url|sub_?url)\b\s*[:=]\s*["'](https?://[^"'\\\s<>]+)["']`)
+	// jsSubVar matches common subscription-URL assignments in JS and JSON
+	// payloads on provider landing pages whose app buttons are dynamic or encrypted.
+	jsSubVar = regexp.MustCompile(`(?i)["']?\b(?:subscription_?url|sub_?url)\b["']?\s*[:=]\s*["'](https?://[^"'\\\s<>]+)["']`)
 
 	// nonSubHosts are hosts that never serve a subscription list.
 	nonSubHosts = map[string]bool{
@@ -111,8 +111,12 @@ func subFromPageInspect(page string) (string, *EncryptedError) {
 	// Addresses sit in attributes and in JSON/JS strings.
 	page = strings.NewReplacer(
 		"&amp;", "&",
+		"&#38;", "&",
+		"&#x26;", "&",
 		`\/`, "/",
 		`\u0026`, "&",
+		`\u003a`, ":",
+		`\u003A`, ":",
 		`\u003d`, "=",
 		`\u003D`, "=",
 		`\u002f`, "/",

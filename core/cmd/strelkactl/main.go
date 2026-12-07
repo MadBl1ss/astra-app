@@ -45,7 +45,8 @@ func usage() {
 
   subs [list]            подписки
   subs add ССЫЛКА [ИМЯ]  добавить подписку и скачать её серверы
-  subs link ССЫЛКА       добавить один сервер по ссылке vless://, trojan://, ss://, hysteria2://
+  subs link ССЫЛКА       добавить один сервер по ссылке vless://, vmess://, trojan://, ss://,
+                         hysteria2://, tuic://, anytls://, wireguard:// или socks5://
   subs update [НОМЕР]    обновить одну подписку или все
   subs rm НОМЕР          удалить подписку вместе с серверами
   subs rename НОМЕР ИМЯ  переименовать

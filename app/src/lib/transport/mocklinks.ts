@@ -56,6 +56,12 @@ function finish(link: string, wraps: number, name: string): Unwrapped {
     if (at >= 0) {
       if (!name) name = fragName(link.slice(at + 1));
       link = link.slice(0, at);
+    } else {
+      const enc = link.toLowerCase().indexOf('%23');
+      if (enc >= 0) {
+        if (!name) name = fragName(link.slice(enc + 3));
+        link = link.slice(0, enc);
+      }
     }
   }
   try {

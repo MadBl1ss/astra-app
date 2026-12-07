@@ -16,6 +16,7 @@ package xray
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,24 +41,41 @@ const ProbeBasePort = 27400
 
 // Needs tells whether a vless/trojan link must go through Xray.
 func Needs(q url.Values) bool {
-	switch strings.ToLower(q.Get("type")) {
+	switch strings.ToLower(strings.TrimSpace(q.Get("type"))) {
 	case "http", "h2":
 		// Xray 26+ removed legacy HTTP/2 transport in favor of XHTTP;
 		// sing-box still implements it (including with REALITY).
 		return false
 	case "xhttp", "splithttp", "kcp":
 		return true
+	case "", "tcp", "raw":
+		if strings.EqualFold(strings.TrimSpace(q.Get("headerType")), "http") {
+			return true // TCP HTTP header masquerading: Xray only
+		}
 	}
-	if e := q.Get("encryption"); e != "" && e != "none" {
+	if e := strings.TrimSpace(q.Get("encryption")); e != "" && !strings.EqualFold(e, "none") {
 		return true // VLESS post-quantum encryption: Xray only
 	}
-	if q.Get("headerType") == "http" {
-		return true // TCP HTTP header masquerading: Xray only
-	}
-	if q.Get("fm") != "" {
+	if fm := strings.TrimSpace(q.Get("fm")); strings.HasPrefix(fm, "{") && json.Valid([]byte(fm)) {
 		return true // Xray finalmask (e.g. TLS ClientHello fragmentation)
 	}
-	return q.Get("security") == "reality"
+	return strings.EqualFold(strings.TrimSpace(q.Get("security")), "reality")
+}
+
+// NeedsVMess reports whether a VMess server's transport or security requires
+// Xray rather than sing-box.
+func NeedsVMess(network, headerType, security string) bool {
+	switch strings.ToLower(strings.TrimSpace(network)) {
+	case "http", "h2":
+		return false
+	case "xhttp", "splithttp", "kcp":
+		return true
+	case "", "tcp", "raw":
+		if strings.EqualFold(strings.TrimSpace(headerType), "http") {
+			return true
+		}
+	}
+	return strings.EqualFold(strings.TrimSpace(security), "reality")
 }
 
 // SplitLink parses a URL-shaped share link and checks it names a server.
@@ -91,7 +109,7 @@ func SplitLink(link string) (*url.URL, string, int, error) {
 			return nil, "", 0, errors.New("ссылка без порта")
 		}
 		switch strings.ToLower(u.Scheme) {
-		case "vless", "trojan", "hysteria2", "hy2":
+		case "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls":
 			port = 443
 		default:
 			return nil, "", 0, errors.New("ссылка без порта")
@@ -114,16 +132,24 @@ func Outbound(link string) (map[string]any, string, error) {
 	ob := map[string]any{"protocol": scheme}
 	switch scheme {
 	case "vless":
-		user := map[string]any{"id": u.User.Username(), "encryption": orDefault(q.Get("encryption"), "none")}
-		if f := normalizeFlow(q.Get("flow"), q.Get("type"), q.Get("security")); f != "" {
+		enc := strings.TrimSpace(q.Get("encryption"))
+		if enc == "" || strings.EqualFold(enc, "none") {
+			enc = "none"
+		}
+		user := map[string]any{"id": u.User.Username(), "encryption": enc}
+		if f := NormalizeFlow(q.Get("flow"), q.Get("type"), q.Get("security"), enc); f != "" {
 			user["flow"] = f
 		}
 		ob["settings"] = map[string]any{"vnext": []any{map[string]any{
 			"address": host, "port": port, "users": []any{user},
 		}}}
 	case "trojan":
+		pass := u.User.Username()
+		if p, ok := u.User.Password(); ok {
+			pass += ":" + p
+		}
 		ob["settings"] = map[string]any{"servers": []any{map[string]any{
-			"address": host, "port": port, "password": u.User.Username(),
+			"address": host, "port": port, "password": pass,
 		}}}
 	default:
 		return nil, "", fmt.Errorf("протокол %s не поддерживается", scheme)
@@ -137,6 +163,108 @@ func Outbound(link string) (map[string]any, string, error) {
 	return ob, u.Fragment, nil
 }
 
+// VMessParams carries parsed VMess fields for building an Xray outbound.
+type VMessParams struct {
+	Host          string
+	Port          int
+	UUID          string
+	AlterID       int
+	Security      string // cipher: auto, aes-128-gcm, chacha20-poly1305, none, zero
+	Network       string
+	HeaderType    string
+	Path          string
+	HostHeader    string
+	ServiceName   string
+	Mode          string
+	Authority     string
+	Seed          string
+	Extra         string
+	TLS           string // "", "none", "tls", "reality"
+	SNI           string
+	ALPN          string
+	Fingerprint   string
+	AllowInsecure bool
+	PublicKey     string
+	ShortID       string
+	SpiderX       string
+}
+
+// VMessOutbound builds an Xray VMess outbound without a tag.
+func VMessOutbound(p VMessParams) (map[string]any, error) {
+	user := map[string]any{
+		"id":       p.UUID,
+		"security": orDefault(p.Security, "auto"),
+	}
+	if p.AlterID > 0 {
+		user["alterId"] = p.AlterID
+	}
+	q := url.Values{}
+	if p.Network != "" {
+		q.Set("type", p.Network)
+	}
+	if p.HeaderType != "" {
+		q.Set("headerType", p.HeaderType)
+	}
+	if p.Path != "" {
+		q.Set("path", p.Path)
+	}
+	if p.HostHeader != "" {
+		q.Set("host", p.HostHeader)
+	}
+	if p.ServiceName != "" {
+		q.Set("serviceName", p.ServiceName)
+	}
+	if p.Mode != "" {
+		q.Set("mode", p.Mode)
+	}
+	if p.Authority != "" {
+		q.Set("authority", p.Authority)
+	}
+	if p.Seed != "" {
+		q.Set("seed", p.Seed)
+	}
+	if p.Extra != "" {
+		q.Set("extra", p.Extra)
+	}
+	if p.TLS != "" {
+		q.Set("security", p.TLS)
+	}
+	if p.SNI != "" {
+		q.Set("sni", p.SNI)
+	}
+	if p.ALPN != "" {
+		q.Set("alpn", p.ALPN)
+	}
+	if p.Fingerprint != "" {
+		q.Set("fp", p.Fingerprint)
+	}
+	if p.AllowInsecure {
+		q.Set("allowInsecure", "1")
+	}
+	if p.PublicKey != "" {
+		q.Set("pbk", p.PublicKey)
+	}
+	if p.ShortID != "" {
+		q.Set("sid", p.ShortID)
+	}
+	if p.SpiderX != "" {
+		q.Set("spx", p.SpiderX)
+	}
+	ss, err := stream(q, "vmess")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"protocol": "vmess",
+		"settings": map[string]any{"vnext": []any{map[string]any{
+			"address": p.Host,
+			"port":    p.Port,
+			"users":   []any{user},
+		}}},
+		"streamSettings": ss,
+	}, nil
+}
+
 func stream(q url.Values, scheme string) (map[string]any, error) {
 	ss := map[string]any{}
 
@@ -144,10 +272,14 @@ func stream(q url.Values, scheme string) (map[string]any, error) {
 	switch network {
 	case "", "tcp", "raw":
 		network = "raw"
-		if q.Get("headerType") == "http" {
-			req := map[string]any{"path": []string{orDefault(q.Get("path"), "/")}}
-			if h := q.Get("host"); h != "" {
-				req["headers"] = map[string]any{"Host": strings.Split(h, ",")}
+		if strings.EqualFold(q.Get("headerType"), "http") {
+			paths := splitCSV(q.Get("path"))
+			if len(paths) == 0 {
+				paths = []string{"/"}
+			}
+			req := map[string]any{"path": paths}
+			if h := splitCSV(q.Get("host")); len(h) > 0 {
+				req["headers"] = map[string]any{"Host": h}
 			}
 			ss["rawSettings"] = map[string]any{"header": map[string]any{"type": "http", "request": req}}
 		}
@@ -163,7 +295,7 @@ func stream(q url.Values, scheme string) (map[string]any, error) {
 	case "httpupgrade":
 		ss["httpupgradeSettings"] = map[string]any{"path": orDefault(q.Get("path"), "/"), "host": q.Get("host")}
 	case "grpc":
-		gs := map[string]any{"serviceName": q.Get("serviceName"), "multiMode": q.Get("mode") == "multi"}
+		gs := map[string]any{"serviceName": q.Get("serviceName"), "multiMode": strings.EqualFold(strings.TrimSpace(q.Get("mode")), "multi")}
 		if auth := q.Get("authority"); auth != "" {
 			gs["authority"] = auth
 		}
@@ -171,11 +303,12 @@ func stream(q url.Values, scheme string) (map[string]any, error) {
 	case "xhttp", "splithttp":
 		network = "xhttp"
 		xs := map[string]any{"path": orDefault(q.Get("path"), "/"), "host": q.Get("host"), "mode": orDefault(q.Get("mode"), "auto")}
-		if extra := q.Get("extra"); extra != "" {
-			if !json.Valid([]byte(extra)) {
-				return nil, errors.New("битый параметр extra у XHTTP")
+		if extra := strings.TrimSpace(q.Get("extra")); extra != "" {
+			cleaned, err := sanitizeXHTTPExtra(extra)
+			if err != nil {
+				return nil, err
 			}
-			xs["extra"] = json.RawMessage(extra)
+			xs["extra"] = cleaned
 		}
 		ss["xhttpSettings"] = xs
 	case "kcp":
@@ -200,9 +333,9 @@ func stream(q url.Values, scheme string) (map[string]any, error) {
 	case "reality":
 		rs := map[string]any{
 			"serverName":  q.Get("sni"),
-			"fingerprint": orDefault(q.Get("fp"), "chrome"),
-			"publicKey":   q.Get("pbk"),
-			"shortId":     q.Get("sid"),
+			"fingerprint": NormalizeFingerprint(orDefault(q.Get("fp"), "chrome")),
+			"publicKey":   normalizeKeyIf32(orDefault(q.Get("pbk"), q.Get("password"))),
+			"shortId":     strings.TrimSpace(q.Get("sid")),
 		}
 		if v := q.Get("spx"); v != "" {
 			rs["spiderX"] = v
@@ -215,13 +348,19 @@ func stream(q url.Values, scheme string) (map[string]any, error) {
 	case "tls":
 		ts := map[string]any{"serverName": q.Get("sni")}
 		if v := q.Get("fp"); v != "" {
-			ts["fingerprint"] = v
+			ts["fingerprint"] = NormalizeFingerprint(v)
 		}
-		if v := q.Get("alpn"); v != "" {
-			ts["alpn"] = strings.Split(v, ",")
+		if alpn := splitCSV(q.Get("alpn")); len(alpn) > 0 {
+			ts["alpn"] = alpn
 		}
-		if isTruthy(q.Get("allowInsecure")) || isTruthy(q.Get("insecure")) {
-			ts["allowInsecure"] = true
+		// Xray 26+ removed allowInsecure and rejects configs that set it to true;
+		// instead support its replacements pinnedPeerCertSha256 (pcs) and
+		// verifyPeerCertByName (vcn).
+		if pcs := strings.TrimSpace(q.Get("pcs")); pcs != "" {
+			ts["pinnedPeerCertSha256"] = pcs
+		}
+		if vcn := strings.TrimSpace(q.Get("vcn")); vcn != "" {
+			ts["verifyPeerCertByName"] = vcn
 		}
 		ss["security"] = "tls"
 		ss["tlsSettings"] = ts
@@ -231,20 +370,22 @@ func stream(q url.Values, scheme string) (map[string]any, error) {
 		return nil, fmt.Errorf("защита %s не поддерживается", sec)
 	}
 
-	// "fm" carries Xray's finalmask as is, e.g. TLS ClientHello fragmenting
-	// for servers that DPI otherwise cuts off.
-	if fm := q.Get("fm"); fm != "" && json.Valid([]byte(fm)) {
+	// "fm" carries Xray's finalmask JSON object as is, e.g. TLS ClientHello
+	// fragmenting for servers that DPI otherwise cuts off.
+	if fm := strings.TrimSpace(q.Get("fm")); strings.HasPrefix(fm, "{") && json.Valid([]byte(fm)) {
 		ss["finalmask"] = json.RawMessage(fm)
 	}
 	return ss, nil
 }
 
-// Server is one server handled by Xray: its outbound (tag included) and the
-// local port sing-box reaches it on.
+// Server is one server handled by Xray: its outbound (tag included), optional
+// auxiliary outbounds referenced via dialerProxy (e.g. a fragment freedom
+// outbound), and the local port sing-box reaches it on.
 type Server struct {
 	Tag      string
 	Port     int
 	Outbound json.RawMessage
+	Extra    []json.RawMessage
 }
 
 // Build lays out xray.json: one SOCKS inbound per server on 127.0.0.1, each
@@ -259,6 +400,9 @@ func Build(servers []Server) ([]byte, error) {
 			"settings": map[string]any{"udp": true, "ip": "127.0.0.1"},
 		})
 		outbounds = append(outbounds, s.Outbound)
+		for _, extra := range s.Extra {
+			outbounds = append(outbounds, extra)
+		}
 		rules = append(rules, map[string]any{"type": "field", "inboundTag": []string{in}, "outboundTag": s.Tag})
 	}
 	outbounds = append(outbounds, map[string]any{"tag": "direct", "protocol": "freedom"})
@@ -349,30 +493,142 @@ func orDefault(v, def string) string {
 	return v
 }
 
-func isTruthy(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "1", "true", "yes":
-		return true
-	}
-	return false
-}
-
-// normalizeFlow drops "none" and clears XTLS flow on non-TCP transports or
-// unencrypted links, where Xray rejects it at runtime.
-func normalizeFlow(flow, network, security string) string {
-	flow = strings.TrimSpace(flow)
-	if flow == "" || strings.EqualFold(flow, "none") {
-		return ""
-	}
-	switch strings.ToLower(network) {
+// NormalizeFlow keeps only VLESS flows accepted by Xray 26+ on raw TCP with
+// TLS, REALITY, or VLESS Encryption, dropping legacy flows ("xtls-rprx-direct",
+// "xtls-rprx-splice", "none", etc.) that fail config validation.
+func NormalizeFlow(flow, network, security, encryption string) string {
+	switch strings.ToLower(strings.TrimSpace(network)) {
 	case "", "tcp", "raw":
 	default:
 		return ""
 	}
-	switch strings.ToLower(security) {
-	case "tls", "reality":
-		return flow
+	sec := strings.ToLower(strings.TrimSpace(security))
+	enc := strings.TrimSpace(encryption)
+	hasEnc := enc != "" && !strings.EqualFold(enc, "none")
+	if sec != "tls" && sec != "reality" && !hasEnc {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(flow)) {
+	case "xtls-rprx-vision":
+		return "xtls-rprx-vision"
+	case "xtls-rprx-vision-udp443":
+		return "xtls-rprx-vision-udp443"
 	default:
 		return ""
 	}
+}
+
+// sanitizeXHTTPExtra validates that extra is a JSON object and cleans fields
+// inside nested downloadSettings that Xray 26+ rejects (such as
+// tlsSettings.allowInsecure, foreign sockopt mark/interface, padded REALITY
+// public keys, or unknown uTLS fingerprints).
+func sanitizeXHTTPExtra(extra string) (map[string]any, error) {
+	if !strings.HasPrefix(extra, "{") || !json.Valid([]byte(extra)) {
+		return nil, errors.New("битый параметр extra у XHTTP")
+	}
+	dec := json.NewDecoder(strings.NewReader(extra))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil || m == nil {
+		return nil, errors.New("битый параметр extra у XHTTP")
+	}
+	sanitizeXHTTPExtraValue(m)
+	return m, nil
+}
+
+func sanitizeXHTTPExtraValue(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		if ts, ok := x["tlsSettings"].(map[string]any); ok {
+			delete(ts, "allowInsecure")
+			if fp, _ := ts["fingerprint"].(string); fp != "" {
+				ts["fingerprint"] = NormalizeFingerprint(fp)
+			}
+		}
+		if rs, ok := x["realitySettings"].(map[string]any); ok {
+			if pbk, _ := rs["publicKey"].(string); strings.TrimSpace(pbk) != "" {
+				rs["publicKey"] = normalizeKeyIf32(pbk)
+			}
+			if pw, _ := rs["password"].(string); strings.TrimSpace(pw) != "" {
+				rs["password"] = normalizeKeyIf32(pw)
+			}
+			if fp, _ := rs["fingerprint"].(string); fp != "" {
+				rs["fingerprint"] = NormalizeFingerprint(fp)
+			}
+		}
+		if dl, ok := x["downloadSettings"].(map[string]any); ok {
+			if rawPort, hasPort := dl["port"]; hasPort {
+				if ps, ok := rawPort.(string); ok {
+					if p, err := strconv.Atoi(strings.TrimSpace(ps)); err == nil && p > 0 {
+						dl["port"] = p
+					}
+				}
+			}
+		}
+		if so, ok := x["sockopt"].(map[string]any); ok {
+			delete(so, "mark")
+			delete(so, "interface")
+			// Standalone URIs carry no auxiliary outbounds; only xray.Build's
+			// built-in "direct" freedom outbound exists, so drop any other
+			// dialerProxy tag that would pass -test and fail at dial time.
+			if dp, hasDP := so["dialerProxy"]; hasDP {
+				s, _ := dp.(string)
+				if strings.TrimSpace(s) != "direct" {
+					delete(so, "dialerProxy")
+				} else {
+					so["dialerProxy"] = "direct"
+				}
+			}
+		}
+		for _, child := range x {
+			sanitizeXHTTPExtraValue(child)
+		}
+	case []any:
+		for _, item := range x {
+			sanitizeXHTTPExtraValue(item)
+		}
+	}
+}
+
+// NormalizeFingerprint returns a fingerprint Xray accepts, falling back to
+// "chrome" when a panel sends an unknown value that would fail config load.
+func NormalizeFingerprint(fp string) string {
+	fp = strings.ToLower(strings.TrimSpace(fp))
+	switch fp {
+	case "":
+		return ""
+	case "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq",
+		"random", "randomized", "randomizednoalpn":
+		return fp
+	default:
+		return "chrome"
+	}
+}
+
+func splitCSV(v string) []string {
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// normalizeKeyIf32 turns padded or standard-alphabet 32-byte base64 REALITY
+// keys into raw URL-safe base64, which Xray requires.
+func normalizeKeyIf32(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	for _, enc := range []*base64.Encoding{
+		base64.RawURLEncoding, base64.URLEncoding,
+		base64.StdEncoding, base64.RawStdEncoding,
+	} {
+		if b, err := enc.DecodeString(s); err == nil && len(b) == 32 {
+			return base64.RawURLEncoding.EncodeToString(b)
+		}
+	}
+	return s
 }

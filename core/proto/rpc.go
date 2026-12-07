@@ -114,19 +114,19 @@ type EngineStatus struct {
 
 // Methods added with profiles, rules and settings.
 const (
-	MethodModeSet        = "mode.set"
-	MethodServerSelect   = "server.select"
-	MethodServerTest     = "server.test"
-	MethodServerTestStop = "server.testStop" // stops a speed test too
-	MethodServerSpeed    = "server.speedTest"
-	MethodServerFavorite = "server.favorite"
-	MethodServerReorder  = "server.reorder"
-	MethodServerRemove   = "server.remove"
-	MethodSubsAdd        = "subs.add"
-	MethodSubsAddLink    = "subs.addLink"
-	MethodSubsRename     = "subs.rename"
-	MethodSubsRemove     = "subs.remove"
-	MethodSubsUpdate     = "subs.update"
+	MethodModeSet         = "mode.set"
+	MethodServerSelect    = "server.select"
+	MethodServerTest      = "server.test"
+	MethodServerTestStop  = "server.testStop" // stops a speed test too
+	MethodServerSpeed     = "server.speedTest"
+	MethodServerFavorite  = "server.favorite"
+	MethodServerReorder   = "server.reorder"
+	MethodServerRemove    = "server.remove"
+	MethodSubsAdd         = "subs.add"
+	MethodSubsAddLink     = "subs.addLink"
+	MethodSubsRename      = "subs.rename"
+	MethodSubsRemove      = "subs.remove"
+	MethodSubsUpdate      = "subs.update"
 	MethodRulesGet        = "rules.get"
 	MethodRulesAdd        = "rules.add"
 	MethodRulesRemove     = "rules.remove"
@@ -134,8 +134,8 @@ const (
 	MethodRulesProcesses  = "rules.processes"
 	MethodRulesBrowsers   = "rules.browsers"
 	MethodRulesUpdateAuto = "rules.updateAuto"
-	MethodSettingsSet    = "settings.set"
-	MethodLegacyImport   = "legacy.import"
+	MethodSettingsSet     = "settings.set"
+	MethodLegacyImport    = "legacy.import"
 )
 
 type ModeParams struct {

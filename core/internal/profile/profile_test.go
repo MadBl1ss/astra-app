@@ -193,7 +193,7 @@ func TestAddLinkAndRemoveServer(t *testing.T) {
 	if _, err := p.AddLink("просто текст", false); !errors.As(err, &inv) {
 		t.Errorf("не ссылка: %v", err)
 	}
-	if _, err := p.AddLink("vmess://abc", false); !errors.As(err, &inv) || !strings.Contains(err.Error(), "не поддерживается") {
+	if _, err := p.AddLink("ssr://abc", false); !errors.As(err, &inv) || !strings.Contains(err.Error(), "не поддерживается") {
 		t.Errorf("неподдерживаемый протокол: %v", err)
 	}
 	s, err := p.AddLink(" trojan://pw@my.example.com:443#Home ", false)
@@ -345,5 +345,52 @@ func TestMoveSubFollowsTheRedirect(t *testing.T) {
 	}
 	if err := p.MoveSub(b.ID, "https://panel.example.com/sub/b2"); err != nil || p.Sub(b.ID).Name != "mine" {
 		t.Errorf("своё имя не должно меняться: %+v, %v", p.Sub(b.ID), err)
+	}
+}
+
+func TestApplyFetchRawBodyAndXrayExtraPersistence(t *testing.T) {
+	const uuid = "11111111-1111-4111-8111-111111111111"
+	const pbk = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	rawBody := `[{"remarks":"🇩🇪 Frag","outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"de.example.com","port":443,"users":[{"id":"` + uuid + `","encryption":"none"}]}]},"streamSettings":{"network":"raw","security":"reality","realitySettings":{"serverName":"a.example.com","fingerprint":"chrome","publicKey":"` + pbk + `","shortId":"ab"},"sockopt":{"dialerProxy":"frag"}}},{"tag":"frag","protocol":"freedom","settings":{"fragment":{"packets":"tlshello","length":"10-20","interval":"10-20"}}}]}]`
+
+	p := New()
+	sub, err := p.AddSub("https://panel.example.com/sub/raw", "raw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, skipped, err := p.ApplyFetch(sub.ID, subs.Fetched{RawBody: rawBody}, true, t0)
+	if err != nil || n != 1 || len(skipped) != 0 {
+		t.Fatalf("ApplyFetch RawBody: n=%d skipped=%+v err=%v", n, skipped, err)
+	}
+	if len(p.Servers[0].XrayExtra) != 1 {
+		t.Fatalf("expected 1 XrayExtra outbound, got %d", len(p.Servers[0].XrayExtra))
+	}
+
+	path := filepath.Join(t.TempDir(), "profile.json")
+	if err := p.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !SameServers(loaded.Servers, p.Servers) || len(loaded.Servers[0].XrayExtra) != 1 {
+		t.Errorf("XrayExtra did not survive Save/Load round-trip: %+v", loaded.Servers)
+	}
+
+	// Without xray.exe (useXray=false), ApplyFetch falls back from Xray JSON
+	// RawBody to the non-Xray FallbackRawBody instead of failing with 0 servers.
+	sbFallback := `{"outbounds":[{"type":"vless","tag":"🇩🇪 Fallback SB","server":"fb.example.com","server_port":443,"uuid":"` + uuid + `","tls":{"enabled":true,"server_name":"fb.example.com"}}]}`
+	p2 := New()
+	sub2, err := p2.AddSub("https://panel.example.com/sub/fallback", "fb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, skipped, err = p2.ApplyFetch(sub2.ID, subs.Fetched{RawBody: rawBody, FallbackRawBody: sbFallback}, false, t0)
+	if err != nil || n != 1 || len(skipped) != 0 {
+		t.Fatalf("ApplyFetch fallback without xray: n=%d skipped=%+v err=%v", n, skipped, err)
+	}
+	if p2.Servers[0].Via != proto.ViaSingBox || p2.Servers[0].Host != "fb.example.com" {
+		t.Errorf("unexpected fallback server: %+v", p2.Servers[0])
 	}
 }
