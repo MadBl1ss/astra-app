@@ -64,7 +64,7 @@ func (d *Daemon) planFor(p *profile.Profile, s proto.Settings, prev map[string]i
 		cs := confgen.Server{ID: srv.ID, Outbound: srv.Outbound}
 		if srv.Via == proto.ViaXray {
 			cs.XrayPort = ports[srv.ID]
-			pl.xray = append(pl.xray, xray.Server{Tag: srv.ID, Port: cs.XrayPort, Outbound: srv.Xray})
+			pl.xray = append(pl.xray, xray.Server{Tag: srv.ID, Port: cs.XrayPort, Outbound: srv.Xray, Extra: srv.XrayExtra})
 		}
 		pl.in.Servers = append(pl.in.Servers, cs)
 	}
@@ -183,6 +183,13 @@ func scratch(path, tag string) string {
 // vet builds both configs of a plan into scratch files and runs the engines'
 // own checks on them. Nothing in use is touched.
 func (d *Daemon) vet(ctx context.Context, pl *plan, tag string) error {
+	if err := d.vetSingBox(ctx, pl, tag); err != nil {
+		return err
+	}
+	return d.vetXray(ctx, pl, tag)
+}
+
+func (d *Daemon) vetSingBox(ctx context.Context, pl *plan, tag string) error {
 	in := pl.in
 	in.Controller, in.Secret = "127.0.0.1:9", "check"
 	in.Gate = &confgen.Gate{Port: 10, Password: "check"}
@@ -195,9 +202,26 @@ func (d *Daemon) vet(ctx context.Context, pl *plan, tag string) error {
 	if err := store.WriteAtomic(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	if err := d.checkConfig(ctx, tmp); err != nil {
+	return d.checkConfig(ctx, tmp)
+}
+
+// vetSingBoxProbe runs sing-box check on a minimal probe config (servers,
+// selector, endpoints, direct, gate — no .srs rule sets) for fast binary
+// isolation of individual broken outbounds.
+func (d *Daemon) vetSingBoxProbe(ctx context.Context, pl *plan, tag string) error {
+	raw, err := confgen.BuildProbe(pl.in.Servers, "127.0.0.1:9", "check", &confgen.Gate{Port: 10, Password: "check"})
+	if err != nil {
 		return err
 	}
+	tmp := scratch(d.opts.Paths.RunConfig(), tag)
+	defer os.Remove(tmp)
+	if err := store.WriteAtomic(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return d.checkConfig(ctx, tmp)
+}
+
+func (d *Daemon) vetXray(ctx context.Context, pl *plan, tag string) error {
 	if len(pl.xray) == 0 {
 		return nil
 	}

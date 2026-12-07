@@ -2,14 +2,21 @@ package confgen
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"strelka/internal/clash"
 	"strelka/internal/rules"
 	"strelka/internal/subs"
 	"strelka/internal/testjson"
@@ -494,5 +501,117 @@ func TestAutoListsWithTheEngine(t *testing.T) {
 	}
 	if n, err := CountAutoList(context.Background(), box, ai); err != nil || n < 10 {
 		t.Errorf("записей в списке: %d, %v", n, err)
+	}
+}
+
+func TestBuildWireGuardEndpointPassesEngineCheck(t *testing.T) {
+	box := exe(enginesDir(t), "sing-box")
+	if _, err := os.Stat(box); err != nil {
+		t.Skipf("нет %s: проверка движком пропущена", box)
+	}
+	const wgKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	wgRaw := json.RawMessage(`{"type":"wireguard","tag":"wg-NO","address":["10.0.0.2/32"],"private_key":"` + wgKey + `","mtu":1280,"peers":[{"address":"wg.example.com","port":51820,"public_key":"` + wgKey + `","allowed_ips":["0.0.0.0/0","::/0"],"reserved":[1,2,3]}]}`)
+
+	raw, err := Build(Input{
+		Servers:    []Server{{ID: "wg-NO", Outbound: wgRaw}},
+		Selected:   "wg-NO",
+		Mode:       proto.ModeRule,
+		IPv6:       proto.IPv6Tunnel,
+		NoTUN:      true,
+		Controller: "127.0.0.1:9090",
+		Secret:     "secret",
+		Gate:       &Gate{Port: 10099, Password: "gate"},
+	})
+	if err != nil {
+		t.Fatalf("Build with wireguard endpoint: %v", err)
+	}
+	if !strings.Contains(string(raw), `"endpoints"`) {
+		t.Fatalf("config missing top-level endpoints:\n%s", raw)
+	}
+
+	data := t.TempDir()
+	rulesDir := filepath.Join(data, "rules")
+	if err := WriteAutoLists(rulesDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"direct.json", "direct-dns.json", "vpn.json", "vpn-dns.json", "servers-dns.json"} {
+		os.WriteFile(filepath.Join(rulesDir, name), []byte(`{"version":3,"rules":[]}`), 0o600)
+	}
+	cfgPath := filepath.Join(data, "config.json")
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(context.Background(), box, cfgPath, data); err != nil {
+		t.Fatalf("sing-box check failed on full template with wireguard endpoint: %v\n%s", err, raw)
+	}
+}
+
+// Live no-TUN runtime check: verifies sing-box 1.14 actually registers a
+// WireGuard top-level endpoint in Clash API (/proxies, selector switching, and
+// /proxies/<tag>/delay dialing), not just static "sing-box check".
+func TestBuildProbeWireGuardEndpointLiveClashAPI(t *testing.T) {
+	box := exe(enginesDir(t), "sing-box")
+	if _, err := os.Stat(box); err != nil {
+		t.Skipf("нет %s: живая проверка пропущена", box)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiAddr := ln.Addr().String()
+	ln.Close()
+
+	const wgKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	wgRaw := json.RawMessage(`{"type":"wireguard","tag":"wg-NO","address":["10.0.0.2/32"],"private_key":"` + wgKey + `","peers":[{"address":"198.51.100.1","port":51820,"public_key":"` + wgKey + `","allowed_ips":["0.0.0.0/0","::/0"]}]}`)
+	raw, err := BuildProbe([]Server{{ID: "wg-NO", Outbound: wgRaw}}, apiAddr, "testsec", nil)
+	if err != nil {
+		t.Fatalf("BuildProbe wireguard: %v", err)
+	}
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "probe.json")
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, box, "run", "-c", cfgPath, "-D", dir, "--disable-color")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sing-box probe: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+
+	api := clash.New(apiAddr, "testsec")
+	ready := false
+	for i := 0; i < 30; i++ {
+		if _, err := api.Version(ctx); err == nil {
+			ready = true
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("sing-box probe with WireGuard endpoint did not answer Clash API")
+	}
+
+	if err := api.SwitchTo(ctx, SelectorTag, "wg-NO"); err != nil {
+		t.Fatalf("selector switch to WireGuard endpoint failed: %v", err)
+	}
+
+	// Delay probe against unreachable TEST-NET IP must reach the endpoint and
+	// time out (504), NOT return 404 (proxy not found).
+	req, _ := http.NewRequestWithContext(ctx, "GET",
+		fmt.Sprintf("http://%s/proxies/wg-NO/delay?url=http://www.gstatic.com/generate_204&timeout=400", apiAddr), nil)
+	req.Header.Set("Authorization", "Bearer testsec")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("delay request failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		t.Fatalf("Clash API returned 404 for WireGuard endpoint tag wg-NO")
 	}
 }

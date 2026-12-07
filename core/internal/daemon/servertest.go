@@ -340,7 +340,7 @@ func (d *Daemon) probeSpec(pool []string) (*probeSpec, error) {
 		cs := confgen.Server{ID: id, Outbound: s.Outbound}
 		if s.Via == proto.ViaXray {
 			cs.XrayPort = ports[id]
-			spec.xray = append(spec.xray, xray.Server{Tag: id, Port: cs.XrayPort, Outbound: s.Xray})
+			spec.xray = append(spec.xray, xray.Server{Tag: id, Port: cs.XrayPort, Outbound: s.Xray, Extra: s.XrayExtra})
 		}
 		spec.servers = append(spec.servers, cs)
 	}

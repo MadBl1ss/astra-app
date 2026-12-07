@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -34,8 +35,9 @@ type Sub struct {
 	// not rename its servers, or the selection and the favourites would be
 	// lost. Empty only for a lone unnamed subscription carried over from the
 	// old Strelka, which never had one.
-	Prefix string `json:"prefix"`
-	URL    string `json:"url"`
+	Prefix      string `json:"prefix"`
+	URL         string `json:"url"`
+	FallbackURL string `json:"fallbackUrl,omitempty"`
 
 	UpdatedAt *time.Time `json:"updatedAt,omitempty"` // the last successful download
 	TriedAt   *time.Time `json:"triedAt,omitempty"`   // the last attempt, good or bad
@@ -103,6 +105,9 @@ func Load(path string) (*Profile, error) {
 	for i := range p.Servers {
 		p.Servers[i].Outbound = compact(p.Servers[i].Outbound)
 		p.Servers[i].Xray = compact(p.Servers[i].Xray)
+		for j := range p.Servers[i].XrayExtra {
+			p.Servers[i].XrayExtra[j] = compact(p.Servers[i].XrayExtra[j])
+		}
 	}
 	return &p, nil
 }
@@ -205,10 +210,11 @@ func (p *Profile) AddLegacySub(rawURL, prefix string) (*Sub, error) {
 }
 
 func (p *Profile) addSub(rawURL, name, prefix string, exactPrefix bool) (*Sub, error) {
-	clean, wrapName, err := CleanURL(rawURL)
+	u, err := subs.Unwrap(rawURL)
 	if err != nil {
-		return nil, err
+		return nil, invalid("%s", err.Error())
 	}
+	clean, wrapName := u.URL, u.Name
 	for _, s := range p.Subs {
 		if s.URL == clean {
 			return nil, ErrExists
@@ -216,7 +222,7 @@ func (p *Profile) addSub(rawURL, name, prefix string, exactPrefix bool) (*Sub, e
 	}
 	id := fmt.Sprintf("s%d", p.NextSub)
 	p.NextSub++
-	sub := Sub{ID: id, Name: name, Prefix: prefix, URL: clean}
+	sub := Sub{ID: id, Name: name, Prefix: prefix, URL: clean, FallbackURL: u.FallbackURL}
 	if sub.Name == "" {
 		// The wrapper's name beats the host, and the panel's own title
 		// still beats both: the user chose neither.
@@ -242,10 +248,11 @@ func (p *Profile) MoveSub(id, rawURL string) error {
 	if sub == nil {
 		return ErrNotFound
 	}
-	clean, _, err := CleanURL(rawURL)
+	u, err := subs.Unwrap(rawURL)
 	if err != nil {
-		return err
+		return invalid("%s", err.Error())
 	}
+	clean := u.URL
 	for _, s := range p.Subs {
 		if s.ID != id && s.URL == clean {
 			return ErrExists
@@ -256,6 +263,9 @@ func (p *Profile) MoveSub(id, rawURL string) error {
 		sub.Name = u.Hostname()
 	}
 	sub.URL = clean
+	if u.FallbackURL != "" {
+		sub.FallbackURL = u.FallbackURL
+	}
 	return nil
 }
 
@@ -317,9 +327,22 @@ func (p *Profile) ApplyFetch(id string, f subs.Fetched, useXray bool, now time.T
 			used[s.ID] = 1
 		}
 	}
-	parsed, skipped := subs.ParseLinks(f.Links, sub.Prefix, used, useXray)
+	var parsed []subs.Server
+	var skipped []subs.Skipped
+	if len(f.Links) > 0 {
+		parsed, skipped = subs.ParseLinks(f.Links, sub.Prefix, used, useXray)
+	} else if f.RawBody != "" {
+		usedTry := maps.Clone(used)
+		parsed, skipped = subs.ParseBody(f.RawBody, sub.Prefix, usedTry, useXray)
+		if len(parsed) == 0 && !useXray && f.FallbackRawBody != "" {
+			parsed, skipped = subs.ParseBody(f.FallbackRawBody, sub.Prefix, used, useXray)
+		}
+	}
 	if len(parsed) == 0 {
 		err := errors.New("в подписке нет ни одного подходящего сервера")
+		if len(skipped) > 0 {
+			err = fmt.Errorf("в подписке нет ни одного подходящего сервера (%s)", skipped[0].Reason)
+		}
 		p.FetchFailed(id, err, now)
 		return 0, skipped, err
 	}
@@ -376,11 +399,18 @@ func (p *Profile) FetchFailed(id string, err error, now time.Time) {
 	}
 }
 
-// AddLink adds a single server by its share link.
+// AddLink adds a single server by its share link, peeling app wrappers such
+// as happ://add/vless://… or incy://add/vless://… when present. Spaces are
+// allowed in the display name after "#".
 func (p *Profile) AddLink(link string, useXray bool) (*Server, error) {
-	link = strings.TrimSpace(link)
-	if !strings.Contains(link, "://") || strings.ContainsAny(link, " \n\t") {
-		return nil, invalid("Это не похоже на ссылку сервера. Она начинается с vless://, trojan://, ss:// или hysteria2://.")
+	if unwrapped, ok := subs.UnwrapServer(link); ok {
+		link = unwrapped
+	} else {
+		link = strings.TrimSpace(link)
+	}
+	base, _, _ := strings.Cut(link, "#")
+	if !strings.Contains(base, "://") || strings.ContainsAny(base, " \n\r\t") {
+		return nil, invalid("Это не похоже на ссылку сервера. Она начинается с vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls://, wireguard:// или socks5://.")
 	}
 	used := subs.ReservedTags()
 	for _, s := range p.Servers {
@@ -520,8 +550,14 @@ func SameServers(a, b []Server) bool {
 	}
 	for i := range a {
 		if a[i].ID != b[i].ID || a[i].Via != b[i].Via ||
-			string(a[i].Outbound) != string(b[i].Outbound) || string(a[i].Xray) != string(b[i].Xray) {
+			string(a[i].Outbound) != string(b[i].Outbound) || string(a[i].Xray) != string(b[i].Xray) ||
+			len(a[i].XrayExtra) != len(b[i].XrayExtra) {
 			return false
+		}
+		for j := range a[i].XrayExtra {
+			if string(a[i].XrayExtra[j]) != string(b[i].XrayExtra[j]) {
+				return false
+			}
 		}
 	}
 	return true

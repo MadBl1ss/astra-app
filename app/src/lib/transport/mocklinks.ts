@@ -26,7 +26,7 @@ const APP_NAMES: Record<string, string> = {
 const appName = (scheme: string): string => APP_NAMES[scheme] ?? scheme;
 
 export function unwrapSubLink(raw: string): Unwrapped {
-  let link = raw.trim();
+  let link = raw.replace(/[\uFEFF\u200B\u200C\u200D\u2060]/g, '').trim();
   let name = '';
   for (let wraps = 0; ; wraps++) {
     const s = splitScheme(link);
@@ -56,6 +56,12 @@ function finish(link: string, wraps: number, name: string): Unwrapped {
     if (at >= 0) {
       if (!name) name = fragName(link.slice(at + 1));
       link = link.slice(0, at);
+    } else {
+      const enc = link.toLowerCase().indexOf('%23');
+      if (enc >= 0) {
+        if (!name) name = fragName(link.slice(enc + 3));
+        link = link.slice(0, enc);
+      }
     }
   }
   try {

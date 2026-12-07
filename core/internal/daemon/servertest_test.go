@@ -45,7 +45,7 @@ func TestServerTestWithTheVPNOff(t *testing.T) {
 	if err := os.WriteFile(paths.Engine(xrayName), []byte("stand-in"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	reality := "vless://11111111-1111-4111-8111-111111111111@se.example.com:443?security=reality&sni=www.example.org&pbk=TWFkZVVw&sid=ab#[SE] made up"
+	reality := "vless://11111111-1111-4111-8111-111111111111@se.example.com:443?security=reality&sni=www.example.org&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=ab#[SE] made up"
 	sub := newSubServer(t, link("DE", "de.example.com"), link("dead", "gone.example.com"), reality)
 	r := startRig(t, paths, "ok")
 	if err := r.longCall(proto.MethodSubsAdd, proto.SubsAddParams{URL: sub.URL, Name: "a"}, nil); err != nil {

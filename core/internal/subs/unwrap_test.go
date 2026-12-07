@@ -140,3 +140,43 @@ func TestUnwrapRefuses(t *testing.T) {
 func is(target error) func(error) bool {
 	return func(err error) bool { return errors.Is(err, target) }
 }
+
+func TestUnwrapExtractsHappFallbackURL(t *testing.T) {
+	const backup = "https://backup.example.com/sub/abc123"
+	for _, in := range []string{
+		"happ://add/" + subAddr + "#Мой VPN?fallback-url=" + backup,
+		"happ://add/" + subAddr + "#%D0%9C%D0%BE%D0%B9%20VPN?fallback-url=" + enc(backup),
+		"happ://add/" + subAddr + "%23%D0%9C%D0%BE%D0%B9%20VPN%3Ffallback-url%3D" + enc(backup),
+	} {
+		got, err := Unwrap(in)
+		if err != nil {
+			t.Fatalf("%q: %v", in, err)
+		}
+		if got.URL != subAddr || got.Name != "Мой VPN" || got.FallbackURL != backup {
+			t.Errorf("%q: got %+v, want url=%q name=%q fallback=%q", in, got, subAddr, "Мой VPN", backup)
+		}
+	}
+}
+
+func TestUnwrapServerPeelsAppWrappers(t *testing.T) {
+	const srv = "vless://11111111-1111-4111-8111-111111111111@vpn.example.com:443?security=reality#🇩🇪 Germany 1"
+	for _, in := range []string{
+		srv,
+		"\uFEFF\u200B " + srv + " ",
+		"happ://add/" + srv,
+		"incy://add/" + srv,
+		"v2raytun://import/" + url.PathEscape(srv),
+		"incy://import/" + b64(srv),
+		"https://panel.example.com/redirect?link=" + enc("happ://add/"+srv),
+	} {
+		got, ok := UnwrapServer(in)
+		if !ok || got != srv {
+			t.Errorf("%q: got (%q, %v), want (%q, true)", in, got, ok, srv)
+		}
+	}
+	for _, nonServer := range []string{subAddr, "happ://add/" + subAddr, "happ://crypt5/QUJD", "привет"} {
+		if got, ok := UnwrapServer(nonServer); ok {
+			t.Errorf("%q не сервер, а вернулось %q", nonServer, got)
+		}
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/netip"
 	"os"
 	"strings"
@@ -153,7 +152,9 @@ func (d *Daemon) startSubsJob(j *subsJob) {
 // runSubsJob does the slow part. It owns cand and touches nothing else.
 func (d *Daemon) runSubsJob(j *subsJob, cand *profile.Profile, settings proto.Settings, prevPorts map[string]int) subsResult {
 	var res subsResult
-	old := cand.Clone().Servers
+	oldProf := cand.Clone()
+	old := oldProf.Servers
+	oldSubs := oldProf.Subs
 	useXray := d.hasXray()
 	ids := j.ids
 
@@ -196,11 +197,12 @@ func (d *Daemon) runSubsJob(j *subsJob, cand *profile.Profile, settings proto.Se
 	errs := make([]error, len(ids))
 	var wg sync.WaitGroup
 	for i, id := range ids {
+		sub := cand.Sub(id)
 		wg.Add(1)
-		go func(i int, url string) {
+		go func(i int, url, fallback string) {
 			defer wg.Done()
-			fetched[i], errs[i] = subs.Fetch(context.Background(), nil, url, cand.HWID)
-		}(i, cand.Sub(id).URL)
+			fetched[i], errs[i] = subs.FetchWithFallback(context.Background(), nil, url, fallback, cand.HWID)
+		}(i, sub.URL, sub.FallbackURL)
 	}
 	wg.Wait()
 	now := time.Now()
@@ -229,39 +231,16 @@ func (d *Daemon) runSubsJob(j *subsJob, cand *profile.Profile, settings proto.Se
 	}
 
 	// Servers the engine will not take must not get into the profile: the
-	// VPN would refuse to start with them.
+	// VPN would refuse to start with them. Isolate bad servers individually so
+	// one broken entry never discards the rest of a subscription.
 	if len(cand.Servers) > 0 && !profile.SameServers(old, cand.Servers) {
-		if err := d.vetProfile(cand, settings, prevPorts); err != nil {
-			d.opts.Logf("new servers rejected: %v", err)
-			if j.add != nil || j.link != "" {
-				res.err = proto.Errorf(proto.CodeInvalid, "Не добавлено: движок не принял настройки этого сервера.")
-				return res
-			}
-			rejected := errors.New("движок не принял новые серверы")
-			cand.Servers = old
-			for i := range res.outcomes {
-				if res.outcomes[i].err == nil {
-					res.outcomes[i].err = rejected
-					cand.FetchFailed(res.outcomes[i].id, rejected, now)
-				}
-			}
+		if perr := d.vetAndFilter(j, cand, old, oldSubs, settings, prevPorts, &res, now); perr != nil {
+			res.err = perr
+			return res
 		}
 	}
 	res.cand = cand
 	return res
-}
-
-func (d *Daemon) vetProfile(cand *profile.Profile, settings proto.Settings, prevPorts map[string]int) error {
-	pl, err := d.planFor(cand, settings, prevPorts)
-	if err != nil {
-		return err
-	}
-	err = d.vet(context.Background(), pl, "check")
-	if errors.Is(err, fs.ErrNotExist) {
-		// No engine to ask. The start will say so itself.
-		return nil
-	}
-	return err
 }
 
 // adoptSubs is the job's last step, back in the loop.

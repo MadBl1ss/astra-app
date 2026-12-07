@@ -162,11 +162,14 @@ func (d *Daemon) secrets() []string {
 	if d.prof.HWID != "" {
 		out = append(out, d.prof.HWID)
 	}
-	for _, s := range d.prof.Subs {
-		out = append(out, s.URL)
-		u, err := url.Parse(s.URL)
+	addURLSecrets := func(rawURL string) {
+		if rawURL == "" {
+			return
+		}
+		out = append(out, rawURL)
+		u, err := url.Parse(rawURL)
 		if err != nil {
-			continue
+			return
 		}
 		// The token is a path segment or a query value; a log line may
 		// quote it without the rest of the link.
@@ -179,11 +182,18 @@ func (d *Daemon) secrets() []string {
 			out = append(out, values...)
 		}
 	}
+	for _, s := range d.prof.Subs {
+		addURLSecrets(s.URL)
+		addURLSecrets(s.FallbackURL)
+	}
 	for _, s := range d.prof.Servers {
 		// Only the outbounds: the server's own "id" is its tag, which the
 		// logs need to stay readable.
 		out = append(out, diag.Secrets(s.Outbound)...)
 		out = append(out, diag.Secrets(s.Xray)...)
+		for _, extra := range s.XrayExtra {
+			out = append(out, diag.Secrets(extra)...)
+		}
 	}
 	return out
 }

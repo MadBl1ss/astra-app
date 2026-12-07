@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -58,7 +60,11 @@ func fromWebPage(ctx context.Context, hc *http.Client, addr string) (string, err
 		if err != nil {
 			return "", errNoSubOnPage
 		}
-		found = subFromPage(string(body))
+		var enc *EncryptedError
+		found, enc = subFromPageInspect(string(body))
+		if found == "" && enc != nil {
+			return "", appLinkError(enc)
+		}
 	}
 	if found == "" || found == addr {
 		return "", errNoSubOnPage
@@ -76,6 +82,18 @@ var pageApps = map[string]bool{
 	"koala-clash": true, "prizrak-box": true,
 }
 
+var (
+	// jsSubVar matches common subscription-URL assignments in JS and JSON
+	// payloads on provider landing pages whose app buttons are dynamic or encrypted.
+	jsSubVar = regexp.MustCompile(`(?i)["']?\b(?:subscription_?url|sub_?url)\b["']?\s*[:=]\s*["'](https?://[^"'\\\s<>]+)["']`)
+
+	// nonSubHosts are hosts that never serve a subscription list.
+	nonSubHosts = map[string]bool{
+		"t.me": true, "telegram.me": true, "apps.apple.com": true,
+		"play.google.com": true, "github.com": true, "youtu.be": true, "youtube.com": true,
+	}
+)
+
 // subFromPage finds the subscription on a provider's page by its app
 // buttons: each "<app>://…" in the page is unwrapped as a pasted link
 // would be, and the address most of them lead to wins, so one odd button
@@ -83,10 +101,30 @@ var pageApps = map[string]bool{
 // in a script ('happ://add/' + url) unwraps to nothing and is skipped. ""
 // when no button leads anywhere.
 func subFromPage(page string) string {
-	// Addresses sit in attributes and in script strings.
-	page = strings.NewReplacer("&amp;", "&", `\/`, "/", `&`, "&", `=`, "=").Replace(page)
+	found, _ := subFromPageInspect(page)
+	return found
+}
+
+// subFromPageInspect also reports when the page only carried encrypted app
+// buttons, so the caller can explain why nothing open was found.
+func subFromPageInspect(page string) (string, *EncryptedError) {
+	// Addresses sit in attributes and in JSON/JS strings.
+	page = strings.NewReplacer(
+		"&amp;", "&",
+		"&#38;", "&",
+		"&#x26;", "&",
+		`\/`, "/",
+		`\u0026`, "&",
+		`\u003a`, ":",
+		`\u003A`, ":",
+		`\u003d`, "=",
+		`\u003D`, "=",
+		`\u002f`, "/",
+		`\u002F`, "/",
+	).Replace(page)
 	count := map[string]int{}
 	var order []string
+	var encErr *EncryptedError
 	for rest := page; ; {
 		i := strings.Index(rest, "://")
 		if i < 0 {
@@ -109,6 +147,10 @@ func subFromPage(page string) string {
 		}
 		u, err := Unwrap(cand)
 		if err != nil {
+			var enc *EncryptedError
+			if encErr == nil && errors.As(err, &enc) {
+				encErr = enc
+			}
 			continue
 		}
 		if count[u.URL] == 0 {
@@ -122,7 +164,17 @@ func subFromPage(page string) string {
 			best = u
 		}
 	}
-	return best
+	if best != "" {
+		return best, nil
+	}
+	// Fallback for landing pages that keep the real address in a JS variable
+	// and build buttons dynamically or encrypt them.
+	if m := jsSubVar.FindStringSubmatch(page); m != nil {
+		if u, err := url.Parse(m[1]); err == nil && u.Hostname() != "" && !nonSubHosts[strings.ToLower(u.Hostname())] {
+			return m[1], nil
+		}
+	}
+	return "", encErr
 }
 
 func isSchemeByte(b byte) bool {

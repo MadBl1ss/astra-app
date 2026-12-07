@@ -1,11 +1,16 @@
 package subs
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"strelka/internal/runx"
+	"strelka/internal/xray"
 	"strelka/proto"
 )
 
@@ -221,7 +226,7 @@ func TestParseLinksStableUnderShuffle(t *testing.T) {
 
 func TestParseLinksRoutesToXray(t *testing.T) {
 	links := []string{
-		"vless://id@r.example.com:443?security=reality&sni=a&pbk=K#%F0%9F%87%A9%F0%9F%87%AA%20R",
+		"vless://id@r.example.com:443?security=reality&sni=a&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA#%F0%9F%87%A9%F0%9F%87%AA%20R",
 		"vless://id@x.example.com:443?security=tls&type=xhttp#%F0%9F%87%B1%F0%9F%87%BB%20X",
 		"vless://id@w.example.com:443?security=tls&type=ws#%F0%9F%87%B3%F0%9F%87%B1%20W",
 	}
@@ -253,5 +258,101 @@ func TestParseLinksRoutesToXray(t *testing.T) {
 	got, _ = ParseLinks(links, "p", map[string]int{}, false)
 	if len(got) != 2 || got[0].Xray != nil || got[1].Xray != nil {
 		t.Errorf("без xray: %+v", got)
+	}
+}
+
+func TestLinkNormalizationAndRealEngines(t *testing.T) {
+	const uuid = "11111111-1111-4111-8111-111111111111"
+	const pbk = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	links := []string{
+		// Hysteria2 obfs=none must omit obfs; insecure=true; mport + hop + mbps.
+		"hy2://pw@hy1.example.com:443/?sni=hy1.example.com&obfs=none&insecure=true&mport=20000-30000,8443&mportHopInt=30&upmbps=100&downmbps=200#🇩🇪 Hy1 100% fast",
+		// Hysteria2 range directly in host.
+		"hysteria2://pw@hy2.example.com:30000-40000/?sni=hy2.example.com#🇳🇱 Hy2 Range",
+		// WS early data + stray flow=xtls-rprx-vision + allowInsecure=true.
+		"vless://" + uuid + "@ws.example.com:443?security=tls&sni=ws.example.com&type=ws&path=%2Fws%3Fed%3D2048&host=ws.example.com&flow=xtls-rprx-vision&allowInsecure=true#🇫🇮 WS ED",
+		// REALITY + h2 stays on sing-box (Xray 26+ removed legacy h2).
+		"vless://" + uuid + "@h2.example.com:443?security=reality&sni=a.example.com&pbk=" + pbk + "&sid=ab12&type=h2&path=%2Fp&host=h2.example.com#🇸🇪 H2 Reality",
+		// TCP HTTP masquerading + TLS routes to Xray.
+		"vless://" + uuid + "@http.example.com:443?security=tls&sni=http.example.com&type=tcp&headerType=http&host=http.example.com#🇵🇱 TCP HTTP",
+		// KCP + TLS routes to Xray.
+		"vless://" + uuid + "@kcp.example.com:443?security=tls&sni=kcp.example.com&type=kcp&seed=s&headerType=dtls#🇱🇻 KCP",
+		// Omitted port defaults to 443; flow=none is cleared.
+		"\uFEFF\u200Bvless://" + uuid + "@def.example.com?security=tls&sni=def.example.com&flow=none#🇫🇷 Default Port",
+	}
+
+	got, skipped := ParseLinks(links, "t", ReservedTags(), true)
+	if len(skipped) != 0 || len(got) != len(links) {
+		t.Fatalf("parsed=%d skipped=%+v", len(got), skipped)
+	}
+	byID := map[string]Server{}
+	for _, s := range got {
+		byID[s.ID] = s
+	}
+
+	// Verify key field normalizations.
+	if s := byID["t-DE"]; s.Via != proto.ViaSingBox || strings.Contains(string(s.Outbound), `"obfs"`) ||
+		!strings.Contains(string(s.Outbound), `"20000:30000"`) || !strings.Contains(string(s.Outbound), `"8443:8443"`) ||
+		!strings.Contains(string(s.Outbound), `"hop_interval":"30s"`) || !strings.Contains(string(s.Outbound), `"insecure":true`) ||
+		s.Name != "🇩🇪 Hy1 100% fast" {
+		t.Errorf("hy1: %+v outbound=%s", s, s.Outbound)
+	}
+	if s := byID["t-NL"]; s.Port != 30000 || strings.Contains(string(s.Outbound), `"server_port"`) ||
+		!strings.Contains(string(s.Outbound), `"server_ports":["30000:40000"]`) {
+		t.Errorf("hy2 range: %+v outbound=%s", s, s.Outbound)
+	}
+	if s := byID["t-FI"]; strings.Contains(string(s.Outbound), `"flow"`) ||
+		!strings.Contains(string(s.Outbound), `"max_early_data":2048`) ||
+		!strings.Contains(string(s.Outbound), `"path":"/ws"`) || !strings.Contains(string(s.Outbound), `"insecure":true`) {
+		t.Errorf("ws ed: %+v outbound=%s", s, s.Outbound)
+	}
+	if s := byID["t-SE"]; s.Via != proto.ViaSingBox {
+		t.Errorf("h2 reality should stay on sing-box: %+v", s)
+	}
+	if s := byID["t-PL"]; s.Via != proto.ViaXray {
+		t.Errorf("tcp headerType=http should go to xray: %+v", s)
+	}
+	if s := byID["t-LV"]; s.Via != proto.ViaXray {
+		t.Errorf("kcp should go to xray: %+v", s)
+	}
+	if s := byID["t-FR"]; s.Port != 443 || strings.Contains(string(s.Outbound), `"flow"`) {
+		t.Errorf("default port / flow=none: %+v outbound=%s", s, s.Outbound)
+	}
+
+	// Validate generated configs against real pinned engines when available.
+	sbExe, _ := filepath.Abs(filepath.Join("..", "..", "..", "engines", "sing-box.exe"))
+	xrExe, _ := filepath.Abs(filepath.Join("..", "..", "..", "engines", "xray.exe"))
+	if _, err := os.Stat(sbExe); err == nil {
+		var obs []json.RawMessage
+		for _, s := range got {
+			if s.Via == proto.ViaSingBox {
+				obs = append(obs, s.Outbound)
+			}
+		}
+		raw, _ := json.Marshal(map[string]any{"outbounds": obs})
+		cfg := filepath.Join(t.TempDir(), "sb.json")
+		os.WriteFile(cfg, raw, 0o600)
+		if out, err := runx.Output(context.Background(), FetchTimeout, sbExe, filepath.Dir(cfg), "check", "-c", cfg, "--disable-color"); err != nil {
+			t.Errorf("sing-box check failed: %v\n%s\ncfg=%s", err, out, raw)
+		}
+	}
+	if _, err := os.Stat(xrExe); err == nil {
+		var xsrvs []xray.Server
+		port := xray.BasePort
+		for _, s := range got {
+			if s.Via == proto.ViaXray {
+				xsrvs = append(xsrvs, xray.Server{Tag: s.ID, Port: port, Outbound: s.Xray})
+				port++
+			}
+		}
+		raw, err := xray.Build(xsrvs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := filepath.Join(t.TempDir(), "xr.json")
+		os.WriteFile(cfg, raw, 0o600)
+		if err := xray.Test(context.Background(), xrExe, cfg, filepath.Dir(cfg)); err != nil {
+			t.Errorf("xray -test failed: %v\ncfg=%s", err, raw)
+		}
 	}
 }

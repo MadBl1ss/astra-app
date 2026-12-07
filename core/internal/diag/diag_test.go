@@ -24,14 +24,15 @@ func TestRedactJSONMasksCredentialsInBothSpellings(t *testing.T) {
 		{"type":"trojan","tag":"nl-1","password":"` + password + `"}],
 		"experimental":{"clash_api":{"secret":"s3cr3t-value"}}}`)
 	xray := []byte(`{"outbounds":[{"tag":"de-1","settings":{"vnext":[{"address":"192.0.2.1","users":[{"id":"` + userID + `"}]}]},
-		"streamSettings":{"realitySettings":{"publicKey":"` + pubKey + `","shortId":"abcd"}}}]}`)
+		"streamSettings":{"realitySettings":{"publicKey":"` + pubKey + `","shortId":"abcd"}}},
+		{"tag":"wg-1","protocol":"wireguard","settings":{"secretKey":"wg-secret-key-made-up"}}]}`)
 
 	for name, raw := range map[string][]byte{"sing-box": singBox, "xray": xray} {
 		out, err := RedactJSON(raw)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		for _, secret := range []string{userID, password, pubKey, "s3cr3t-value", `"abcd"`} {
+		for _, secret := range []string{userID, password, pubKey, "s3cr3t-value", `"abcd"`, "wg-secret-key-made-up"} {
 			if bytes.Contains(out, []byte(secret)) {
 				t.Errorf("%s: в отчёт попало %q:\n%s", name, secret, out)
 			}

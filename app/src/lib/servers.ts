@@ -184,5 +184,15 @@ export function moved(ids: string[], from: number, to: number): string[] {
 }
 
 export function protocolLabel(server: Server): string {
-  return { vless: 'VLESS', trojan: 'Trojan', shadowsocks: 'SS', hysteria2: 'Hy2' }[server.protocol];
+  return {
+    vless: 'VLESS',
+    vmess: 'VMess',
+    trojan: 'Trojan',
+    shadowsocks: 'SS',
+    hysteria2: 'Hy2',
+    tuic: 'TUIC',
+    anytls: 'AnyTLS',
+    wireguard: 'WG',
+    socks: 'SOCKS5',
+  }[server.protocol];
 }

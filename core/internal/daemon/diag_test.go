@@ -16,12 +16,13 @@ import (
 // made up.
 const reportProfile = `{
   "hwid": "hwid-made-up-0123456789",
-  "subs": [{"id": "s1", "name": "Провайдер", "prefix": "p", "url": "https://sub.example.com/api/v1/client/tok0123456789abcdefXYZ?flag=meta"}],
+  "subs": [{"id": "s1", "name": "Провайдер", "prefix": "p", "url": "https://sub.example.com/api/v1/client/tok0123456789abcdefXYZ?flag=meta", "fallbackUrl": "https://mirror.example.com/api/v1/client/fbTok9876543210fedcba"}],
   "servers": [
     {"id": "p-DE", "name": "Germany", "country": "DE", "protocol": "vless", "via": "sing-box", "host": "de.example.com", "port": 443,
      "outbound": {"type": "vless", "tag": "p-DE", "server": "de.example.com", "server_port": 443, "uuid": "11111111-1111-4111-8111-111111111111"}, "sub": "s1"},
     {"id": "p-NL", "name": "Netherlands", "country": "NL", "protocol": "trojan", "via": "sing-box", "host": "nl.example.com", "port": 443,
-     "outbound": {"type": "trojan", "tag": "p-NL", "server": "nl.example.com", "server_port": 443, "password": "trojan-pass-made-up"}, "sub": "s1"}
+     "outbound": {"type": "trojan", "tag": "p-NL", "server": "nl.example.com", "server_port": 443, "password": "trojan-pass-made-up"},
+     "xrayExtra": [{"tag": "p-NL__aux_relay", "protocol": "trojan", "settings": {"servers": [{"address": "r.example.com", "port": 443, "password": "relay-secret-password"}]}}], "sub": "s1"}
   ],
   "selected": "p-DE",
   "mode": "rule",
@@ -36,8 +37,8 @@ func TestDiagExportPacksLogsWithoutKeys(t *testing.T) {
 	}
 	// An engine log from an earlier run that quotes everything it should not.
 	os.WriteFile(paths.EngineLog(boxName)+".1", []byte(
-		"ERROR outbound/trojan[p-NL]: auth trojan-pass-made-up rejected\n"+
-			"ERROR fetch https://sub.example.com/api/v1/client/tok0123456789abcdefXYZ?flag=meta: 403\n"+
+		"ERROR outbound/trojan[p-NL]: auth trojan-pass-made-up relay relay-secret-password rejected\n"+
+			"ERROR fetch https://sub.example.com/api/v1/client/tok0123456789abcdefXYZ?flag=meta fallback https://mirror.example.com/api/v1/client/fbTok9876543210fedcba: 403\n"+
 			"INFO user 11111111-1111-4111-8111-111111111111 hwid hwid-made-up-0123456789\n"), 0o600)
 
 	r := startRig(t, paths, "ok")
@@ -76,8 +77,10 @@ func TestDiagExportPacksLogsWithoutKeys(t *testing.T) {
 	}
 	secrets := []string{
 		"trojan-pass-made-up",
+		"relay-secret-password",
 		"11111111-1111-4111-8111-111111111111",
 		"tok0123456789abcdefXYZ",
+		"fbTok9876543210fedcba",
 		"hwid-made-up-0123456789",
 		"Выдумград",
 		"73.42",
@@ -117,7 +120,7 @@ func TestEngineVersionsListsBothEngines(t *testing.T) {
 
 func TestParseVersion(t *testing.T) {
 	for out, want := range map[string]string{
-		"sing-box version 1.14.0\n\nEnvironment: go1.25.1 windows/amd64\n":                          "1.14.0",
+		"sing-box version 1.14.0\n\nEnvironment: go1.25.1 windows/amd64\n":                           "1.14.0",
 		"Xray 26.3.27 (Xray, Penetrates Everything.) 1a2b3c4 (go1.25.1 windows/amd64)\nA unified…\n": "26.3.27",
 		"sing-box version 1.15.0-beta.2\n":                                                           "1.15.0-beta.2",
 		"flag provided but not defined: -version\n":                                                  "",

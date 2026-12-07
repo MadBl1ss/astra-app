@@ -37,6 +37,7 @@ var secretKeys = map[string]bool{
 	"id":           true,
 	"password":     true,
 	"privatekey":   true,
+	"secretkey":    true,
 	"publickey":    true,
 	"shortid":      true,
 	"secret":       true,
