@@ -1,23 +1,33 @@
 <script lang="ts">
   import Button from '../components/Button.svelte';
   import Field from '../components/Field.svelte';
+  import Icon from '../components/Icon.svelte';
   import Mark from '../components/Mark.svelte';
   import { ru } from '../i18n/ru';
-  import type { LegacyFolder, LegacyImportResult } from '../proto';
+  import type { BrowserInfo, LegacyFolder, LegacyImportResult } from '../proto';
   import { oldTrayAutostart, oldTrayAutostartOff } from '../shell/oldtray';
   import { daemon } from '../store.svelte';
   import { linkKind } from '../sublink';
+  import BrowserTiles from './rules/BrowserTiles.svelte';
 
-  // A profile with nothing in it: one field and one button, and an offer to
-  // bring an old Strelka's subscriptions over if one is on the machine.
-  // Done means the VPN is asked to start; Home shows how that goes.
+  // First-run onboarding: step 1 adds a subscription (or migrates an old
+  // Strelka); step 2 lets the user choose which installed browsers should go
+  // fully through the VPN in Smart mode, with clear reassurance that blocked
+  // sites work in Smart mode either way.
   let { ondone }: { ondone: () => void } = $props();
 
   const t = ru.firstRun;
 
+  let stage = $state<'sub' | 'browsers'>('sub');
   let link = $state('');
   let error = $state<string | null>(null);
-  let step = $state<'idle' | 'adding' | 'starting'>('idle');
+  let step = $state<'idle' | 'adding' | 'saving' | 'starting'>('idle');
+  let addedNote = $state<string | null>(null);
+
+  // Installed browsers detected on this machine for step 2.
+  let browsers = $state<BrowserInfo[]>([]);
+  let initialBrowsers = $state<Set<string>>(new Set());
+  let pickedBrowsers = $state<Set<string>>(new Set());
 
   // Every old Strelka the daemon found; the user picks the one to bring
   // over (two on one machine happen: a copy in Downloads, another in use).
@@ -40,6 +50,14 @@
       .catch(() => {
         // Nothing found is the same as nothing there: the field is enough.
       });
+    void daemon
+      .call('rules.browsers')
+      .then((r) => {
+        browsers = r.browsers;
+      })
+      .catch(() => {
+        // Without browser detection step 2 is simply skipped.
+      });
     void oldTrayAutostart().then((v) => (trayAtLogin = v));
   });
 
@@ -51,6 +69,30 @@
     !retired && found.length > 0 && (running || found.some((f) => f.autostart) || trayAtLogin !== null),
   );
   const mayStart = $derived(retired || !running);
+
+  async function enterBrowsersStep(): Promise<void> {
+    try {
+      const r = await daemon.call('rules.get');
+      const existing = new Set(r.vpn.processes.map((p) => p.toLowerCase()));
+      const preselected = new Set(browsers.map((b) => b.process.toLowerCase()).filter((p) => existing.has(p)));
+      initialBrowsers = new Set(preselected);
+      pickedBrowsers = preselected;
+    } catch {
+      initialBrowsers = new Set();
+      pickedBrowsers = new Set();
+    }
+    error = null;
+    step = 'idle';
+    stage = 'browsers';
+  }
+
+  function toggleBrowser(browser: BrowserInfo, on: boolean): void {
+    const key = browser.process.toLowerCase();
+    const next = new Set(pickedBrowsers);
+    if (on) next.add(key);
+    else next.delete(key);
+    pickedBrowsers = next;
+  }
 
   async function start(): Promise<void> {
     step = 'starting';
@@ -79,14 +121,47 @@
     }
     step = 'adding';
     try {
-      if (kind === 'sub') await daemon.call('subs.add', { url: value });
-      else await daemon.call('subs.addLink', { link: value });
+      if (kind === 'sub') {
+        const res = await daemon.call('subs.add', { url: value });
+        addedNote = t.subAdded(res.servers);
+      } else {
+        await daemon.call('subs.addLink', { link: value });
+        addedNote = t.linkAdded;
+      }
     } catch (err) {
       error = (err as Error).message;
       step = 'idle';
       return;
     }
+    if (browsers.length > 0) {
+      await enterBrowsersStep();
+      return;
+    }
     if (mayStart) await start();
+    else ondone();
+  }
+
+  async function finishBrowsers(andStart: boolean): Promise<void> {
+    error = null;
+    step = 'saving';
+    try {
+      const byKey = new Map(browsers.map((b) => [b.process.toLowerCase(), b.process]));
+      for (const key of pickedBrowsers) {
+        if (!initialBrowsers.has(key)) {
+          await daemon.call('rules.add', { list: 'vpn', value: byKey.get(key) ?? key, kind: 'process' });
+        }
+      }
+      for (const key of initialBrowsers) {
+        if (!pickedBrowsers.has(key)) {
+          await daemon.call('rules.remove', { list: 'vpn', kind: 'process', value: byKey.get(key) ?? key });
+        }
+      }
+    } catch (err) {
+      error = (err as Error).message;
+      step = 'idle';
+      return;
+    }
+    if (andStart && mayStart) await start();
     else ondone();
   }
 
@@ -116,8 +191,8 @@
 
   /**
    * Brings the picked Strelka over; with andConnect, also turns the old one
-   * off and starts the new. Each part is done once: after a failure the same
-   * button carries on from where it stopped.
+   * off and advances to browser setup (or starts right away). Each part is
+   * done once: after a failure the same button carries on from where it stopped.
    */
   async function bringOver(andConnect: boolean): Promise<void> {
     if (!picked) return;
@@ -136,7 +211,14 @@
     }
     if (!andConnect) return;
     if (needsRetire && !(await retire())) return;
-    if (result.servers > 0) await start();
+    if (result.servers > 0) {
+      addedNote = t.legacyDone(result.subs, result.servers, result.rules);
+      if (browsers.length > 0) {
+        await enterBrowsersStep();
+        return;
+      }
+      await start();
+    }
   }
 
   const busy = $derived(step !== 'idle' || legacyStep !== 'idle');
@@ -152,90 +234,143 @@
 
 <div class="first">
   <div class="col">
-    <span class="mark" aria-hidden="true"><Mark size={30} /></span>
-    <h1>{t.title}</h1>
+    <div class="top">
+      <span class="mark" aria-hidden="true"><Mark size={30} /></span>
+      {#if browsers.length > 0}
+        <ol class="steps" aria-label={t.title}>
+          <li class:active={stage === 'sub'} class:done={stage === 'browsers'}>
+            <span class="num">{#if stage === 'browsers'}<Icon name="check" size={12} />{:else}1{/if}</span>
+            <span>{t.stepSub}</span>
+          </li>
+          <li class="bar" aria-hidden="true"></li>
+          <li class:active={stage === 'browsers'}>
+            <span class="num">2</span>
+            <span>{t.stepBrowsers}</span>
+          </li>
+        </ol>
+      {/if}
+    </div>
 
-    {#if found.length > 0 && !imported}
-      <section class="legacy" aria-labelledby="legacy-title">
-        <h2 id="legacy-title">{t.legacyTitle(found.length)}</h2>
-        {#if found.length > 1}
-          <fieldset class="pick">
-            <legend>{t.legacyPick}</legend>
+    {#if stage === 'sub'}
+      <h1>{t.title}</h1>
+
+      {#if found.length > 0 && !imported}
+        <section class="legacy" aria-labelledby="legacy-title">
+          <h2 id="legacy-title">{t.legacyTitle(found.length)}</h2>
+          {#if found.length > 1}
+            <fieldset class="pick">
+              <legend>{t.legacyPick}</legend>
+              {#each found as f (f.dir)}
+                <label class="option">
+                  <input type="radio" name="legacy" value={f.dir} bind:group={picked} disabled={busy} />
+                  <span class="what">
+                    <span class="dir">{f.dir}</span>
+                    {@render subsLine(f)}
+                  </span>
+                </label>
+              {/each}
+            </fieldset>
+          {:else}
             {#each found as f (f.dir)}
-              <label class="option">
-                <input type="radio" name="legacy" value={f.dir} bind:group={picked} disabled={busy} />
-                <span class="what">
-                  <span class="dir">{f.dir}</span>
-                  {@render subsLine(f)}
-                </span>
-              </label>
+              <p class="dir">{f.dir}</p>
+              {@render subsLine(f)}
             {/each}
-          </fieldset>
-        {:else}
-          {#each found as f (f.dir)}
-            <p class="dir">{f.dir}</p>
-            {@render subsLine(f)}
-          {/each}
-        {/if}
-        <p>{t.legacyText}</p>
-        {#if needsRetire}<p class="note">{t.legacyRetireNote(found.length > 1)}</p>{/if}
-        {#if legacyError}<p class="error" role="alert">{legacyError}</p>{/if}
-        <div class="acts">
-          <Button icon="swap" busy={legacyStep !== 'idle'} disabled={step !== 'idle'} onclick={() => bringOver(true)}>
-            {legacyStep === 'importing' ? t.legacyBusy : legacyStep === 'retiring' ? t.legacyRetiring : t.legacyImport}
-          </Button>
-          {#if needsRetire}
-            <Button variant="ghost" disabled={busy} onclick={() => bringOver(false)}>{t.legacyImportOnly}</Button>
           {/if}
-        </div>
-      </section>
-      <p class="or"><span>{t.or}</span></p>
-    {:else if imported}
-      <section class="legacy done" role="status">
-        <p>{t.legacyDone(imported.subs, imported.servers, imported.rules)}</p>
-        {#if imported.failed.length > 0}<p class="warn">{t.legacyFailed(imported.failed.join(', '))}</p>{/if}
-        {#if legacyError}<p class="error" role="alert">{legacyError}</p>{/if}
-        {#if needsRetire}
-          <p class="note">{t.legacyThenConnect}</p>
+          <p>{t.legacyText}</p>
+          {#if needsRetire}<p class="note">{t.legacyRetireNote(found.length > 1)}</p>{/if}
+          {#if legacyError}<p class="error" role="alert">{legacyError}</p>{/if}
           <div class="acts">
-            <Button icon="power" {busy} onclick={() => bringOver(true)}>
-              {legacyStep === 'retiring' ? t.legacyRetiring : step === 'starting' ? t.starting : t.legacyRetireAndConnect}
+            <Button icon="swap" busy={legacyStep !== 'idle'} disabled={step !== 'idle'} onclick={() => bringOver(true)}>
+              {legacyStep === 'importing' ? t.legacyBusy : legacyStep === 'retiring' ? t.legacyRetiring : t.legacyImport}
             </Button>
+            {#if needsRetire}
+              <Button variant="ghost" disabled={busy} onclick={() => bringOver(false)}>{t.legacyImportOnly}</Button>
+            {/if}
           </div>
-        {:else if imported.servers > 0}
-          <div class="acts">
-            <Button icon="power" busy={step === 'starting'} onclick={start}>{t.connectImported}</Button>
-          </div>
-        {/if}
-      </section>
-    {/if}
+        </section>
+        <p class="or"><span>{t.or}</span></p>
+      {:else if imported}
+        <section class="legacy done" role="status">
+          <p>{t.legacyDone(imported.subs, imported.servers, imported.rules)}</p>
+          {#if imported.failed.length > 0}<p class="warn">{t.legacyFailed(imported.failed.join(', '))}</p>{/if}
+          {#if legacyError}<p class="error" role="alert">{legacyError}</p>{/if}
+          {#if needsRetire}
+            <p class="note">{t.legacyThenConnect}</p>
+            <div class="acts">
+              <Button icon="power" {busy} onclick={() => bringOver(true)}>
+                {legacyStep === 'retiring' ? t.legacyRetiring : step === 'starting' ? t.starting : t.legacyRetireAndConnect}
+              </Button>
+            </div>
+          {:else if imported.servers > 0}
+            <div class="acts">
+              <Button
+                icon={browsers.length > 0 ? 'check' : 'power'}
+                busy={step === 'starting'}
+                onclick={() => (browsers.length > 0 ? enterBrowsersStep() : start())}
+              >
+                {browsers.length > 0 ? t.next : t.connectImported}
+              </Button>
+            </div>
+          {/if}
+        </section>
+      {/if}
 
-    {#if !imported}
-      <p class="lead">{t.lead}</p>
-      <form
-        onsubmit={(event) => {
-          event.preventDefault();
-          void connect();
-        }}
-      >
-        <Field
-          label={t.field}
-          hideLabel
-          bind:value={link}
-          placeholder={t.placeholder}
-          inputmode="url"
-          mono
-          icon="link"
-          {error}
-          disabled={busy}
-        />
-        <Button type="submit" icon="power" busy={step !== 'idle'} disabled={legacyStep !== 'idle'}>
-          {step === 'adding' ? t.adding : step === 'starting' ? t.starting : t.connect}
+      {#if !imported}
+        <p class="lead">{t.lead}</p>
+        <form
+          onsubmit={(event) => {
+            event.preventDefault();
+            void connect();
+          }}
+        >
+          <Field
+            label={t.field}
+            hideLabel
+            bind:value={link}
+            placeholder={t.placeholder}
+            inputmode="url"
+            mono
+            icon="link"
+            {error}
+            disabled={busy}
+          />
+          <Button type="submit" icon={browsers.length > 0 ? 'check' : 'power'} busy={step !== 'idle'} disabled={legacyStep !== 'idle'}>
+            {step === 'adding' ? t.adding : step === 'starting' ? t.starting : browsers.length > 0 ? t.next : t.connect}
+          </Button>
+        </form>
+      {/if}
+
+      <button type="button" class="skip" disabled={busy} onclick={ondone}>{t.skip}</button>
+    {:else}
+      {#if addedNote}
+        <p class="done-badge" role="status"><Icon name="check" size={14} /><span>{addedNote}</span></p>
+      {/if}
+      <h1>{t.browsersTitle}</h1>
+      <p class="lead">{t.browsersLead}</p>
+      <p class="hint-card">
+        <Icon name="info" size={15} />
+        <span>{t.browsersHint}</span>
+      </p>
+      <BrowserTiles {browsers} selected={pickedBrowsers} disabled={busy} ontoggle={toggleBrowser} />
+      <p class="foot">{t.browsersFootnote}</p>
+      {#if error}<p class="err" role="alert">{error}</p>{/if}
+      <div class="finish">
+        <Button icon={mayStart ? 'power' : 'check'} {busy} onclick={() => finishBrowsers(true)}>
+          {#if step === 'saving'}
+            {t.browsersSaving}
+          {:else if step === 'starting'}
+            {t.starting}
+          {:else if mayStart}
+            {t.browsersConnect(pickedBrowsers.size)}
+          {:else}
+            {t.browsersDone}
+          {/if}
         </Button>
-      </form>
+        {#if mayStart}
+          <button type="button" class="skip inline" disabled={busy} onclick={() => finishBrowsers(false)}>{t.skip}</button>
+        {/if}
+      </div>
     {/if}
-
-    <button type="button" class="skip" disabled={busy} onclick={ondone}>{t.skip}</button>
   </div>
 </div>
 
@@ -252,7 +387,15 @@
     display: grid;
     justify-items: start;
     gap: var(--s3);
-    width: min(560px, 100%);
+    width: min(580px, 100%);
+  }
+
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s3);
+    width: 100%;
   }
 
   .mark {
@@ -266,6 +409,63 @@
     color: var(--text);
   }
 
+  .steps {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    color: var(--muted);
+    font-size: var(--fs-cap);
+  }
+
+  .steps li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .steps li.active {
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  .steps li.done {
+    color: var(--vpn);
+  }
+
+  .steps .num {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .steps li.active .num {
+    border-color: var(--text);
+    background: var(--text);
+    color: var(--bg);
+  }
+
+  .steps li.done .num {
+    border-color: color-mix(in srgb, var(--vpn) 60%, var(--line));
+    background: color-mix(in srgb, var(--vpn) 14%, var(--surface));
+    color: var(--vpn);
+  }
+
+  .steps .bar {
+    width: 22px;
+    height: 1px;
+    background: var(--line);
+  }
+
   h1 {
     font: 600 var(--fs-state) / 1.15 var(--font-display);
     letter-spacing: -0.01em;
@@ -273,6 +473,56 @@
 
   .lead {
     color: var(--muted);
+    line-height: 1.45;
+  }
+
+  .done-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px 3px 8px;
+    border: 1px solid color-mix(in srgb, var(--vpn) 45%, var(--line));
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--vpn) 10%, var(--surface));
+    color: var(--vpn);
+    font-size: var(--fs-cap);
+  }
+
+  .hint-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-ctl);
+    background: var(--surface);
+    color: var(--text);
+    font-size: var(--fs-cap);
+    line-height: 1.45;
+  }
+
+  .hint-card :global(svg) {
+    flex: none;
+    margin-top: 2px;
+    color: var(--vpn);
+  }
+
+  .foot {
+    color: var(--muted);
+    font-size: var(--fs-cap);
+  }
+
+  .err {
+    color: var(--bad);
+  }
+
+  .finish {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s3);
+    margin-top: 4px;
   }
 
   form {
@@ -430,6 +680,10 @@
     text-decoration: underline;
     text-underline-offset: 3px;
     cursor: pointer;
+  }
+
+  .skip.inline {
+    margin-top: 0;
   }
 
   .skip:hover:not(:disabled) {

@@ -59,6 +59,10 @@ func (d *Daemon) dispatchProfile(c rpcCall) (any, *proto.Error, bool) {
 		return d.rulesCheck(c)
 	case proto.MethodRulesProcesses:
 		return d.rulesProcesses(c)
+	case proto.MethodRulesBrowsers:
+		return d.rulesBrowsers(c)
+	case proto.MethodRulesUpdateAuto:
+		return d.rulesUpdateAuto(c)
 	case proto.MethodSettingsSet:
 		return now(d.settingsSet(c))
 	}

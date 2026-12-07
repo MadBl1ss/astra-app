@@ -353,6 +353,13 @@ export interface ProcessInfo {
   path: string;
 }
 
+export interface BrowserInfo {
+  id: string;
+  name: string;
+  process: string;
+  path: string;
+}
+
 export interface EngineVersion {
   name: 'sing-box' | 'xray';
   version: string | null;
@@ -400,7 +407,7 @@ export interface Methods {
   'server.test': { params: { ids?: string[] }; result: Empty };
   /** Stops a speed test too. */
   'server.testStop': { params: undefined; result: Empty };
-  /** One server at a time, at most 12; without ids the selected one. */
+  /** One server at a time, at most 30; without ids the selected one. */
   'server.speedTest': { params: { ids?: string[] }; result: Empty };
   'server.favorite': { params: { id: string; favorite: boolean }; result: Empty };
   'server.reorder': { params: { ids: string[] }; result: Empty };
@@ -418,6 +425,8 @@ export interface Methods {
   'rules.remove': { params: { list: RuleListName; kind: RuleKind; value: string }; result: Empty };
   'rules.check': { params: { target: string }; result: { route: 'vpn' | 'direct'; because: string } };
   'rules.processes': { params: undefined; result: { processes: ProcessInfo[] } };
+  'rules.browsers': { params: undefined; result: { browsers: BrowserInfo[] } };
+  'rules.updateAuto': { params: undefined; result: { auto: AutoList[]; updated: boolean } };
   'diag.export': { params: undefined; result: { path: string } };
   'engine.versions': { params: undefined; result: { engines: EngineVersion[] } };
   'place.detect': { params: undefined; result: Place };

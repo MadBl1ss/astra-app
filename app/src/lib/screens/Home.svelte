@@ -16,6 +16,7 @@
   import type { Mode, Server, State } from '../proto';
   import { win } from '../shell/window.svelte';
   import { daemon, type PathRate } from '../store.svelte';
+  import GuardDialog from './GuardDialog.svelte';
   import ModeDialog from './ModeDialog.svelte';
   import {
     banner,
@@ -31,7 +32,12 @@
     type RailLook,
   } from '../view';
 
-  let { state: s, onjournal, onrules }: { state: State; onjournal: () => void; onrules: () => void } = $props();
+  let {
+    state: s,
+    onjournal,
+    onrules,
+    onsettings,
+  }: { state: State; onjournal: () => void; onrules: () => void; onsettings: () => void } = $props();
 
   const t = ru;
   const picture = $derived(describe(s, daemon.now));
@@ -40,6 +46,7 @@
   const guard = $derived(guardLook(s));
   const recent = $derived(daemon.journal.slice(0, 3));
   let aboutMode = $state(false);
+  let aboutGuard = $state(false);
 
   // The two ends of the beam on the globe. The near one is what the daemon
   // found by IP or the user chose; until then, the city of the system's
@@ -251,7 +258,12 @@
         </div>
 
         <div class="group">
-          <h3>{t.quick.guard}</h3>
+          <h3>
+            {t.quick.guard}
+            <button type="button" class="about" aria-label={t.quick.guardAbout} title={t.quick.guardAbout} onclick={() => (aboutGuard = true)}>
+              <Icon name="info" size={14} />
+            </button>
+          </h3>
           <div class="lock {guard}">
             <Icon name={s.guard.enabled ? 'lock' : 'unlock'} size={16} />
             <span class="grow">{guardText}</span>
@@ -301,6 +313,18 @@
       onrules();
     }}
     onclose={() => (aboutMode = false)}
+  />
+{/if}
+
+{#if aboutGuard}
+  <GuardDialog
+    enabled={s.guard.enabled}
+    ontoggle={(on) => daemon.setGuard(on)}
+    onsettings={() => {
+      aboutGuard = false;
+      onsettings();
+    }}
+    onclose={() => (aboutGuard = false)}
   />
 {/if}
 

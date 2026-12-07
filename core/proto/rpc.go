@@ -127,11 +127,13 @@ const (
 	MethodSubsRename     = "subs.rename"
 	MethodSubsRemove     = "subs.remove"
 	MethodSubsUpdate     = "subs.update"
-	MethodRulesGet       = "rules.get"
-	MethodRulesAdd       = "rules.add"
-	MethodRulesRemove    = "rules.remove"
-	MethodRulesCheck     = "rules.check"
-	MethodRulesProcesses = "rules.processes"
+	MethodRulesGet        = "rules.get"
+	MethodRulesAdd        = "rules.add"
+	MethodRulesRemove     = "rules.remove"
+	MethodRulesCheck      = "rules.check"
+	MethodRulesProcesses  = "rules.processes"
+	MethodRulesBrowsers   = "rules.browsers"
+	MethodRulesUpdateAuto = "rules.updateAuto"
 	MethodSettingsSet    = "settings.set"
 	MethodLegacyImport   = "legacy.import"
 )
@@ -305,6 +307,23 @@ type TrafficSample struct {
 
 type RulesProcessesResult struct {
 	Processes []ProcessInfo `json:"processes"`
+}
+
+// BrowserInfo is an installed web browser found on the machine (rules.browsers).
+type BrowserInfo struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Process string `json:"process"`
+	Path    string `json:"path"`
+}
+
+type RulesBrowsersResult struct {
+	Browsers []BrowserInfo `json:"browsers"`
+}
+
+type RulesAutoUpdateResult struct {
+	Auto    []AutoList `json:"auto"`
+	Updated bool       `json:"updated"`
 }
 
 // Methods added with health and incidents.

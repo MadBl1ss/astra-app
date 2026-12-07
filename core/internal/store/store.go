@@ -41,8 +41,9 @@ func (p Paths) HiddenFile() string { return filepath.Join(p.Data, "hidden.json")
 
 // RulesDir holds the rule-set files; the engine's config names them
 // relative to the data folder.
-func (p Paths) RulesDir() string   { return filepath.Join(p.Data, "rules") }
-func (p Paths) XrayConfig() string { return filepath.Join(p.Data, "run", "xray.json") }
+func (p Paths) RulesDir() string      { return filepath.Join(p.Data, "rules") }
+func (p Paths) AutoListsFile() string { return filepath.Join(p.Data, "rules", "autolists.json") }
+func (p Paths) XrayConfig() string    { return filepath.Join(p.Data, "run", "xray.json") }
 
 // ReportsDir holds the archives diag.export makes for support.
 func (p Paths) ReportsDir() string { return filepath.Join(p.Data, "reports") }

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"strelka/internal/browsers"
 	"strelka/internal/confgen"
 	"strelka/internal/incident"
 	"strelka/internal/procs"
@@ -369,7 +370,8 @@ func (d *Daemon) rulesGet(c rpcCall) (any, *proto.Error, bool) {
 			continue
 		}
 		mod := fi.ModTime().UTC().Truncate(time.Second)
-		al := proto.AutoList{Tag: tag, UpdatedAt: &mod}
+		updated := d.autoListUpdatedAt(tag, fi)
+		al := proto.AutoList{Tag: tag, UpdatedAt: &updated}
 		if cached, ok := d.autoInfo[tag]; ok && cached.mod.Equal(mod) && cached.size == fi.Size() {
 			al.Count = cached.count
 		} else {
@@ -417,6 +419,21 @@ func (d *Daemon) rulesProcesses(c rpcCall) (any, *proto.Error, bool) {
 			return
 		}
 		c.reply <- rpcReply{result: proto.RulesProcessesResult{Processes: list}}
+	}()
+	return nil, nil, true
+}
+
+func (d *Daemon) rulesBrowsers(c rpcCall) (any, *proto.Error, bool) {
+	find := d.opts.FindBrowsers
+	if find == nil {
+		find = browsers.Find
+	}
+	go func() {
+		list := find()
+		if list == nil {
+			list = []proto.BrowserInfo{}
+		}
+		c.reply <- rpcReply{result: proto.RulesBrowsersResult{Browsers: list}}
 	}()
 	return nil, nil, true
 }

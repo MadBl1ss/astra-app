@@ -29,6 +29,7 @@ import {
 import { mock as text } from '../i18n/ru';
 import {
   answered,
+  BROWSERS,
   ConnectionMaker,
   KEY,
   MANY,
@@ -309,6 +310,22 @@ export class MockTransport implements Transport {
         });
       case 'rules.processes':
         return this.#soon(400, () => ({ processes: structuredClone(PROCESSES) }));
+      case 'rules.browsers':
+        return this.#soon(180, () => ({ browsers: structuredClone(BROWSERS) }));
+      case 'rules.updateAuto':
+        return this.#soon(700, () => {
+          const ts = now();
+          let updated = false;
+          for (const a of this.#rules.auto) {
+            if (!a.updatedAt || Date.now() - Date.parse(a.updatedAt) > 60_000) {
+              if (a.tag === 'itdog-inside') a.count += 14;
+              updated = true;
+            }
+            a.updatedAt = ts;
+          }
+          this.#log('rules', 'info', updated ? 'Автосписки обновлены.' : 'Автосписки проверены: уже актуальны.');
+          return { auto: structuredClone(this.#rules.auto), updated };
+        });
       case 'settings.set':
         this.#applySettings(p.patch as Partial<Settings>);
         return {};

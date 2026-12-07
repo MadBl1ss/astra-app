@@ -71,7 +71,12 @@
       <!-- Home paints its sky up to the edges of the pane itself. -->
       <main class:bleed={section === 'home'}>
         {#if section === 'home'}
-          <Home state={daemon.state} onjournal={() => (section = 'journal')} onrules={() => (section = 'rules')} />
+          <Home
+            state={daemon.state}
+            onjournal={() => (section = 'journal')}
+            onrules={() => (section = 'rules')}
+            onsettings={() => (section = 'settings')}
+          />
         {:else if section === 'servers'}
           <Servers state={daemon.state} />
         {:else if section === 'rules'}
