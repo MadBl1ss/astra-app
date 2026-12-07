@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from './lib/components/Icon.svelte';
   import { ru } from './lib/i18n/ru';
+  import { prefs } from './lib/prefs.svelte';
   import FirstRun from './lib/screens/FirstRun.svelte';
   import Home from './lib/screens/Home.svelte';
   import Journal from './lib/screens/Journal.svelte';
@@ -21,9 +22,19 @@
   // whole window. Decided once, from the first State: deleting the last
   // subscription later must not throw the user out of the screen they are on.
   let firstRun = $state<boolean | null>(null);
+  let placeSynced = false;
   $effect(() => {
     const s = daemon.state;
-    if (firstRun === null && s) firstRun = s.servers.length === 0 && s.subs.length === 0;
+    if (!s) return;
+    if (firstRun === null) firstRun = s.servers.length === 0 && s.subs.length === 0;
+    // Keep the daemon's IP geolocation off if the window already has the sphere
+    // saved from an earlier run (but never mutate daemon settings for `?visual=`).
+    if (!placeSynced && !prefs.forcedVisual) {
+      placeSynced = true;
+      if (prefs.homeVisual === 'orb' && s.settings.detectPlace) {
+        void daemon.call('settings.set', { patch: { detectPlace: false } }).catch(() => {});
+      }
+    }
   });
 
   // Ctrl+1…5 open the sections in the order of the column. A dialog that is

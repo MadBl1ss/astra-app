@@ -164,7 +164,8 @@
     "localProxyPort": 0,
     "startOnBoot": true,
     "rating": true,
-    "routeWsl": true
+    "routeWsl": true,
+    "detectPlace": true
   },
   "busy": null,
   "test": null,

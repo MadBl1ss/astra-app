@@ -242,6 +242,8 @@ export interface Settings {
   rating: boolean;
   /** Route WSL traffic through the VPN in Smart mode too. */
   routeWsl: boolean;
+  /** Ask the geo service once a day where the computer is for the globe on Home. */
+  detectPlace: boolean;
 }
 
 export type JournalCat = 'vpn' | 'server' | 'subs' | 'rules' | 'guard' | 'system';

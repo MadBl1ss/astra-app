@@ -8,11 +8,13 @@
   import ListRow from '../components/ListRow.svelte';
   import Segments from '../components/Segments.svelte';
   import Select, { type SelectItem } from '../components/Select.svelte';
+  import ShaderStage from '../components/ShaderStage.svelte';
   import Starfield from '../components/Starfield.svelte';
   import Switch from '../components/Switch.svelte';
   import { clock, speed } from '../format';
   import { countryPlace, homePlace, type Place } from '../globe/places';
   import { ru } from '../i18n/ru';
+  import { prefs } from '../prefs.svelte';
   import type { Mode, Server, State } from '../proto';
   import { win } from '../shell/window.svelte';
   import { daemon, type PathRate } from '../store.svelte';
@@ -205,15 +207,24 @@
       </div>
 
       <div class="stage">
-        <div class="disc">
-          <Globe
-            tone={picture.tone}
-            beam={picture.vpnRail}
-            from={here}
-            to={there}
-            rate={vpnPath ? vpnPath.down + vpnPath.up : null}
-            active={watched}
-          />
+        <div class="disc" class:orb={prefs.homeVisual === 'orb'}>
+          {#if prefs.homeVisual === 'globe'}
+            <Globe
+              tone={picture.tone}
+              beam={picture.vpnRail}
+              from={here}
+              to={there}
+              rate={vpnPath ? vpnPath.down + vpnPath.up : null}
+              active={watched}
+            />
+          {:else}
+            <ShaderStage
+              tone={picture.tone}
+              beam={picture.vpnRail}
+              rate={vpnPath ? vpnPath.down + vpnPath.up : null}
+              active={watched}
+            />
+          {/if}
           <div class="power">
             <Hint text={picture.wantOn ? t.state.powerOff : t.state.powerOn}>
               {#snippet children(describedby)}
@@ -509,8 +520,18 @@
     );
   }
 
+  /* The orb renders its own asymmetrical chromatic rim bloom so the flat
+     symmetric CSS halo stays subtle behind it. */
+  .disc.orb::before {
+    opacity: 0.22;
+  }
+
   :global([data-theme='light']) .disc::before {
     opacity: 0.6;
+  }
+
+  :global([data-theme='light']) .disc.orb::before {
+    opacity: 0.18;
   }
 
   .busy .disc::before {

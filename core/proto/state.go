@@ -307,6 +307,10 @@ type Settings struct {
 	// RouteWSL routes WSL traffic (including WSL2 NAT packets entering the
 	// TUN without a Windows socket owner) through the VPN in Smart mode.
 	RouteWSL bool `json:"routeWsl"`
+	// DetectPlace lets the daemon ask the geo service once a day where the
+	// computer is for the globe on Home. Turned off when Home uses a visual
+	// that needs no location.
+	DetectPlace bool `json:"detectPlace"`
 }
 
 // DefaultSettings are the values of a fresh install.
@@ -325,6 +329,7 @@ func DefaultSettings() Settings {
 		StartOnBoot:     true,
 		Rating:          true,
 		RouteWSL:        true,
+		DetectPlace:     true,
 	}
 }
 

@@ -544,6 +544,8 @@ func (d *Daemon) settingsSet(c rpcCall) (any, *proto.Error) {
 			err = json.Unmarshal(raw, &next.Rating)
 		case "routeWsl":
 			err = json.Unmarshal(raw, &next.RouteWSL)
+		case "detectPlace":
+			err = json.Unmarshal(raw, &next.DetectPlace)
 		default:
 			return nil, proto.Errorf(proto.CodeInvalidParams, "Нет такой настройки: «%s».", key)
 		}
@@ -571,6 +573,9 @@ func (d *Daemon) settingsSet(c rpcCall) (any, *proto.Error) {
 	}
 	if d.im.Mute(!next.SubWarnings, !next.ServerWarnings) {
 		d.st.Incidents = d.im.Incidents()
+	}
+	if next.DetectPlace && !prev.DetectPlace {
+		d.autoPlace(time.Now())
 	}
 	// These are baked into the engine's config.
 	if next.IPv6 != prev.IPv6 || next.LocalProxyPort != prev.LocalProxyPort || next.RouteWSL != prev.RouteWSL {

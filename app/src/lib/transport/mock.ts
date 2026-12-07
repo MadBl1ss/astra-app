@@ -170,8 +170,8 @@ export class MockTransport implements Transport {
     this.#vpnRate = t.down > 0 ? { up: t.up, down: t.down } : { up: 18_234, down: 912_340 };
     this.#seedJournal(scenario === MANY);
     this.#seedConns();
-    // Like the daemon on its first run: the place is asked for at once.
-    if (state.place === null && this.#reachable) setTimeout(() => this.#located(), 1500);
+    // Like the daemon on its first run: the place is asked for at once unless disabled.
+    if (state.place === null && state.settings.detectPlace && this.#reachable) setTimeout(() => this.#located(), 1500);
     if (scenario === TOASTS) this.#demoToasts();
     if (state.servers.length === 0) this.#seedLegacy(options.legacy ?? null);
     setTimeout(() => this.#setStatus(this.#reachable ? 'connected' : 'disconnected'), 120);
@@ -1034,6 +1034,7 @@ export class MockTransport implements Transport {
     }
     if (patch.guard !== undefined) this.#log('guard', 'info', patch.guard ? text.guardOn : text.guardOff);
     if (patch.subWarnings !== undefined || patch.serverWarnings !== undefined) this.#seeHidden();
+    if (patch.detectPlace && !before.detectPlace && s.place === null) this.#later(400, () => this.#located());
     this.#touch();
     // These are baked into the engine's config.
     const rebuild =

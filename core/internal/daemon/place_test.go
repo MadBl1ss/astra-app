@@ -188,3 +188,55 @@ func TestPlaceSetChecksItsParams(t *testing.T) {
 		}
 	}
 }
+
+// Turning detectPlace off keeps the daemon from touching the geo service on
+// startup or on ticks; turning it back on looks up the place right away.
+func TestDetectPlaceOffSkipsGeoLookups(t *testing.T) {
+	f := newFakeGeo(t)
+	paths := newData(t)
+	def := proto.DefaultSettings()
+	def.DetectPlace = false
+	if err := store.SaveJSON(paths.SettingsFile(), def); err != nil {
+		t.Fatal(err)
+	}
+
+	r := startPlaceRig(t, paths, f)
+	var st proto.State
+	r.call(proto.MethodStateGet, nil, &st)
+	if st.Settings.DetectPlace {
+		t.Fatal("detectPlace должен быть выключен")
+	}
+	if st.Place != nil {
+		t.Errorf("при выключенном detectPlace место не должно определяться: %+v", st.Place)
+	}
+	if f.hits.Load() != 0 {
+		t.Errorf("при выключенном detectPlace геосервис не должен дёргаться, было %d запросов", f.hits.Load())
+	}
+	if match, hosts := r.d.selfRule(); match != "" || len(hosts) != 0 {
+		t.Errorf("при выключенном detectPlace selfRule должен быть пустым, получили %q %v", match, hosts)
+	}
+
+	// Switching back on triggers an automatic lookup at once.
+	r.call(proto.MethodSettingsSet, proto.SettingsSetParams{Patch: []byte(`{"detectPlace":true}`)}, nil)
+	r.waitState("место определилось после включения", func(st proto.State) bool {
+		return st.Settings.DetectPlace && st.Place != nil && st.Place.City == "Москва"
+	})
+	if f.hits.Load() != 1 {
+		t.Errorf("ждали 1 запрос после включения, получили %d", f.hits.Load())
+	}
+
+	// Turning it off again persists across restart without new geo hits.
+	r.call(proto.MethodSettingsSet, proto.SettingsSetParams{Patch: []byte(`{"detectPlace":false}`)}, nil)
+	r.waitState("выключено обратно", func(st proto.State) bool { return !st.Settings.DetectPlace })
+	r.shutdown()
+
+	before := f.hits.Load()
+	r2 := startPlaceRig(t, paths, f)
+	r2.call(proto.MethodStateGet, nil, &st)
+	if st.Settings.DetectPlace {
+		t.Error("detectPlace=false не пережило перезапуск")
+	}
+	if f.hits.Load() != before {
+		t.Error("после перезапуска с detectPlace=false геосервис не должен дёргаться")
+	}
+}
