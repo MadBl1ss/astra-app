@@ -55,7 +55,7 @@
     "startOnBoot": true,
     "rating": true,
     "routeWsl": true,
-    "detectPlace": true
+    "detectPlace": false
   },
   "busy": null,
   "test": null,

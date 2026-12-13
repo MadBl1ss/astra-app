@@ -292,6 +292,9 @@ func (d *Daemon) adoptSubs(j *subsJob, res subsResult) {
 	if profile.SameServers(prev, d.prof.Servers) {
 		d.prof.FixSelection()
 		d.saveProfile()
+		if imported != nil {
+			d.syncEngine()
+		}
 		d.refresh()
 		d.replan()
 		d.touch()

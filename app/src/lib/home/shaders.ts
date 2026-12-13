@@ -1,8 +1,4 @@
-// WebGL2 GLSL ES 3.00 shader for the "Сфера" Home visual.
-// Physically inspired 3D optical glass sphere: analytical front/back ray-sphere
-// double refraction, total internal reflection, 6-wavelength Cauchy dispersion,
-// and a smoothly breathing internal lens potential refracting multi-colored
-// sculpted studio light strips inside a deep dark (or light-theme white) room.
+// Shared WebGL2 stage for the Home visuals.
 
 export const VERTEX_SRC = `#version 300 es
 precision highp float;
@@ -17,7 +13,7 @@ void main() {
 }
 `;
 
-export const ORB_FRAGMENT_SRC = `#version 300 es
+export const FRAGMENT_HEADER = `#version 300 es
 precision highp float;
 
 uniform vec2 uRes;
@@ -49,7 +45,11 @@ float hash12(vec2 p) {
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
 }
+`;
 
+// Optical glass sphere with double refraction, total internal reflection
+// and six-wavelength dispersion.
+export const ORB_FRAGMENT_SRC = FRAGMENT_HEADER + `
 // Smooth, broad 3D optical thickness potential: models a slowly breathing
 // liquid-glass lens so refracted studio lights fold into organic S-curves
 // and deep obsidian shadow pockets rather than rigid 2D shapes.

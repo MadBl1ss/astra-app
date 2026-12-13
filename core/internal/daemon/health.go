@@ -126,7 +126,7 @@ func (d *Daemon) judge(now time.Time) {
 	if diag.Verdict == proto.VerdictServerDown && len(diag.Alive) > 0 {
 		offer := d.named(diag.Alive[0])
 		in.Switch = &offer
-		if d.st.Settings.Failover {
+		if d.st.Settings.Failover && d.st.VPN.RouteSync == "" {
 			if moveTo = d.firstFavorite(diag.Alive); moveTo != "" {
 				moved := d.named(moveTo)
 				in.Moved = &moved
@@ -135,7 +135,7 @@ func (d *Daemon) judge(now time.Time) {
 	}
 	d.emit(d.im.Observe(now, in))
 
-	if diag.Verdict == proto.VerdictOK && !d.toldOn {
+	if diag.Verdict == proto.VerdictOK && !d.toldOn && d.st.VPN.RouteSync == "" {
 		// "Подключён" is said once per start, when the server has answered.
 		d.toldOn = true
 		d.toast(d.im.Notice(d.st.Settings.Notify, incident.Connected(d.named(diag.Server), diag.Ping))...)

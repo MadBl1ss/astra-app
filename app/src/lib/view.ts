@@ -3,6 +3,7 @@
 // a DOM.
 
 import { duration, since } from './format';
+import { guardLook } from './guard';
 import { ru } from './i18n/ru';
 import type { Incident, IncidentAction, Server, State } from './proto';
 
@@ -86,8 +87,18 @@ export function describe(s: State, now: number): Picture {
       break;
   }
 
+  if (s.vpn.routeSync === 'applying') {
+    return { ...base, tone: 'busy', word: t.state.switching, sub: name, tray: 'connecting', vpnRail: 'waiting', directRail: 'flow' };
+  }
+  if (s.vpn.routeSync === 'failed') {
+    return { ...base, tone: 'bad', word: t.state.unconfirmed, sub: t.state.unconfirmedSub, tray: 'problem', vpnRail: 'waiting', directRail: 'flow' };
+  }
+
   switch (s.health.verdict) {
     case 'ok': {
+      if (guardLook(s) === 'not_ready') {
+        return { ...base, tone: 'warn', word: t.state.noGuard, sub: t.quick.guardNotReadyHint, tray: 'problem', vpnRail: 'flow', directRail: 'flow' };
+      }
       const parts = [name];
       if (s.server.ping !== null) parts.push(t.units.ms(s.server.ping));
       if (s.vpn.since) parts.push(t.state.uptime(duration(since(s.vpn.since, now))));
@@ -145,6 +156,12 @@ export interface BannerView {
  * window derives them from the incident kind.
  */
 export function banner(s: State): BannerView | null {
+  if (s.vpn.routeSync === 'failed' && !s.guard.blocking) {
+    return {
+      id: null, tone: 'bad', title: t.state.unconfirmedSub, body: '',
+      actions: [{ label: t.settings.restartButton, action: 'retry' }], closable: false,
+    };
+  }
   const incident = worst(s.incidents.filter((i) => !i.hidden));
   if (!incident) {
     if (!s.guard.blocking) return null;
@@ -276,20 +293,6 @@ export function pingTone(ping: number | null): 'ok' | 'warn' | 'bad' | 'none' {
   if (ping <= 150) return 'ok';
   if (ping <= 400) return 'warn';
   return 'bad';
-}
-
-export type GuardLook = 'on' | 'off' | 'idle' | 'blocking' | 'not_ready';
-
-/**
- * What to say about the lock. "enabled" is only the setting; whether traffic
- * is really held is "engaged", and the window must not call an unarmed lock
- * "on".
- */
-export function guardLook(s: State): GuardLook {
-  if (!s.guard.enabled) return 'off';
-  if (s.guard.blocking) return 'blocking';
-  if (s.guard.engaged) return 'on';
-  return s.vpn.phase === 'off' ? 'idle' : 'not_ready';
 }
 
 function trimDot(text: string): string {

@@ -81,10 +81,11 @@ func link(label, host string) string {
 
 // fake asks the fake engine what it was last told.
 func (r *rig) fake() (st struct {
-	Now     string   `json:"now"`
-	Mode    string   `json:"mode"`
-	Closed  int      `json:"closed"`
-	Members []string `json:"members"`
+	Switching bool     `json:"switching"`
+	Now       string   `json:"now"`
+	Mode      string   `json:"mode"`
+	Closed    int      `json:"closed"`
+	Members   []string `json:"members"`
 }) {
 	r.t.Helper()
 	cfg, err := os.ReadFile(r.paths.RunConfig())
@@ -595,8 +596,47 @@ func TestTunnelIPv6FollowsTheNetwork(t *testing.T) {
 	}
 }
 
-// An old Strelka folder, as the tray left it. Only read, never written.
+func TestLastChoiceWinsDuringSlowSwitch(t *testing.T) {
+	t.Setenv("ASTRA_TEST_NL_SWITCH", "delay")
+	r := startRig(t, newData(t), "ok")
+	r.call(proto.MethodVPNStart, nil, nil)
+	r.waitPhase(proto.PhaseOn)
+	r.call(proto.MethodServerSelect, proto.IDParams{ID: "t-NL"}, nil)
+	r.eventually("first selection in flight", func() bool { return r.fake().Switching })
+	r.call(proto.MethodModeSet, proto.ModeParams{Mode: proto.ModeGlobal}, nil)
+	r.call(proto.MethodServerSelect, proto.IDParams{ID: "t-DE"}, nil)
+	if s := r.state(); s.VPN.RouteSync != "applying" {
+		t.Fatalf("premature confirmation: %+v", s.VPN)
+	}
+	r.eventually("last selection confirmed", func() bool {
+		return !r.fake().Switching && r.state().VPN.RouteSync == ""
+	})
+	if f := r.fake(); f.Now != "t-DE" || f.Mode != "Global" || f.Closed != 1 {
+		t.Fatalf("engine after rapid selection: %+v", f)
+	}
+}
+
+func TestSelectorMustConfirmChoice(t *testing.T) {
+	t.Setenv("ASTRA_TEST_NL_SWITCH", "ignore")
+	r := startRig(t, newData(t), "ok")
+	r.call(proto.MethodVPNStart, nil, nil)
+	r.waitPhase(proto.PhaseOn)
+	r.call(proto.MethodServerSelect, proto.IDParams{ID: "t-NL"}, nil)
+	r.eventually("unconfirmed choice", func() bool { return r.state().VPN.RouteSync == "failed" })
+	if r.fake().Now != "t-DE" {
+		t.Fatal("the fake engine should have ignored the change")
+	}
+	r.call(proto.MethodServerSelect, proto.IDParams{ID: "t-DE"}, nil)
+	r.eventually("recovered", func() bool { return r.state().VPN.RouteSync == "" })
+}
+
 func TestLegacyImport(t *testing.T) {
+	t.Run("recent", func(t *testing.T) { testLegacyImport(t, 24*time.Hour, "klex-NL") })
+	t.Run("expired", func(t *testing.T) { testLegacyImport(t, 31*24*time.Hour, "lider-DE") })
+}
+
+// An old Strelka folder, as the tray left it. Only read, never written.
+func testLegacyImport(t *testing.T, age time.Duration, want string) {
 	sub := newSubServer(t, link("DE", "de.example.com"), link("NL", "nl.example.com"))
 	old := t.TempDir()
 	write := func(name, body string) {
@@ -611,7 +651,8 @@ func TestLegacyImport(t *testing.T) {
 	write("hwid.txt", "0ldstrelka0hwid1\n")
 	write("rules/vpn.json", `{"version":3,"rules":[{"process_name":["MyGame.exe"]},{"domain_suffix":["blocked.example.com","*bad value*"]}]}`)
 	write("rules/direct.json", `{"version":3,"rules":[{"ip_cidr":["203.0.113.0/24"]}]}`)
-	write("server-stats.json", `{"servers":{"klex-NL":{"avg":40,"miss":0,"n":9,"seen":"2026-11-10T10:00:00Z"},"lider-DE":{"avg":300,"miss":0,"n":9,"seen":"2026-11-10T10:00:00Z"}}}`)
+	seen := time.Now().UTC().Add(-age).Format(time.RFC3339)
+	write("server-stats.json", fmt.Sprintf(`{"servers":{"klex-NL":{"avg":40,"miss":0,"n":9,"seen":%[1]q},"lider-DE":{"avg":300,"miss":0,"n":9,"seen":%[1]q}}}`, seen))
 	// The old engine is not running: nobody listens on this port, so the
 	// selection comes from the config. It says "auto", which no longer exists.
 	write("config.json", `{"outbounds":[{"type":"selector","tag":"proxy","outbounds":["auto","lider-DE"],"default":"auto"}],
@@ -631,9 +672,9 @@ func TestLegacyImport(t *testing.T) {
 	if serverIDs(st) != "lider-DE lider-NL klex-DE klex-NL" {
 		t.Errorf("серверы после переноса: %q", serverIDs(st))
 	}
-	// "auto" has no counterpart; the best server by the old stats is taken.
-	if st.Server.Selected == nil || *st.Server.Selected != "klex-NL" || res.Selected == nil || *res.Selected != "klex-NL" {
-		t.Errorf("выбранный сервер: %s", deref(st.Server.Selected))
+	// Without recent samples the original order breaks the tie.
+	if deref(st.Server.Selected) != want || deref(res.Selected) != want {
+		t.Errorf("выбранный сервер: %s, ответ: %s, нужен %s", deref(st.Server.Selected), deref(res.Selected), want)
 	}
 	// The provider knows this machine by the old id.
 	if sub.lastHWID() != "0ldstrelka0hwid1" {

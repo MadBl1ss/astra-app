@@ -1,18 +1,15 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"time"
 
-	"strelka/internal/confgen"
 	"strelka/internal/health"
 	"strelka/internal/profile"
 	"strelka/internal/rules"
-	"strelka/internal/store"
 	"strelka/proto"
 )
 
@@ -228,26 +225,6 @@ func (d *Daemon) serverName(id string) string {
 	return id
 }
 
-// engineDo runs a Clash API call against the running engine in the
-// background and reports a failure in the journal. It is a no-op while the
-// VPN is off: the next start takes everything from the plan.
-func (d *Daemon) engineDo(what string, fn func(ctx context.Context) error) {
-	api := d.api.Load()
-	if api == nil || !d.live.Load() {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := fn(ctx); err != nil {
-			d.opts.Logf("%s: %v", what, err)
-			d.post(func() {
-				d.log(proto.CatVPN, proto.LevelProblem, "Движок не применил изменение ("+what+"). Помогает перезапуск VPN.")
-			})
-		}
-	}()
-}
-
 func (d *Daemon) modeSet(c rpcCall) (any, *proto.Error) {
 	var p proto.ModeParams
 	if err := params(c, &p); err != nil {
@@ -256,28 +233,20 @@ func (d *Daemon) modeSet(c rpcCall) (any, *proto.Error) {
 	if p.Mode != proto.ModeRule && p.Mode != proto.ModeGlobal {
 		return nil, proto.Errorf(proto.CodeInvalidParams, "Режим бывает rule или global.")
 	}
-	if d.prof.Mode == p.Mode {
+	if d.prof.Mode == p.Mode && d.st.VPN.RouteSync != "failed" {
 		return nil, nil
 	}
 	d.acted() // open connections are about to be cut
 	d.prof.Mode = p.Mode
 	d.saveProfile()
 	d.replan()
+	d.syncEngine()
 	d.refresh()
-	text := "Режим «Смарт»: через VPN идут только списки."
+	text := "Выбран режим «Смарт»."
 	if p.Mode == proto.ModeGlobal {
-		text = "Режим «Весь трафик»: через VPN идёт всё."
+		text = "Выбран режим «Весь трафик»."
 	}
 	d.log(proto.CatVPN, proto.LevelInfo, text)
-	api, mode := d.api.Load(), confgen.ClashMode(p.Mode)
-	d.engineDo("смена режима", func(ctx context.Context) error {
-		if err := api.SetMode(ctx, mode); err != nil {
-			return err
-		}
-		// Open connections were routed under the old mode and would keep
-		// that route until they close on their own.
-		return api.CloseAll(ctx)
-	})
 	d.touch()
 	return nil, nil
 }
@@ -305,12 +274,8 @@ func (d *Daemon) selectServer(id string, byUser bool) *proto.Error {
 	}
 	d.saveProfile()
 	d.replan()
+	d.syncEngine()
 	d.refresh()
-	api := d.api.Load()
-	// The selector interrupts the connections of the old server itself.
-	d.engineDo("выбор сервера", func(ctx context.Context) error {
-		return api.SwitchTo(ctx, confgen.SelectorTag, id)
-	})
 	d.touch()
 	return nil
 }
@@ -563,18 +528,21 @@ func (d *Daemon) settingsSet(c rpcCall) (any, *proto.Error) {
 		next = cleaned
 	}
 	prev := d.st.Settings
+	if _, sent := patch["detectPlace"]; sent && !next.DetectPlace {
+		d.cancelPlace()
+	}
 	if next == prev {
 		return nil, nil
 	}
-	d.st.Settings = next
-	d.st.Guard.Enabled, d.st.Guard.AllowLAN = next.Guard, next.AllowLAN
-	if err := store.SaveJSON(d.opts.Paths.SettingsFile(), next); err != nil {
-		d.opts.Logf("saving the settings: %v", err)
+	if err := d.saveSettings(next); err != nil {
+		return nil, err
 	}
+	d.st.Guard.Enabled, d.st.Guard.AllowLAN = next.Guard, next.AllowLAN
 	if d.im.Mute(!next.SubWarnings, !next.ServerWarnings) {
 		d.st.Incidents = d.im.Incidents()
 	}
 	if next.DetectPlace && !prev.DetectPlace {
+		d.ps.tried = time.Time{}
 		d.autoPlace(time.Now())
 	}
 	// These are baked into the engine's config.

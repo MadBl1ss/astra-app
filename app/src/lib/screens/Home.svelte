@@ -12,6 +12,7 @@
   import Starfield from '../components/Starfield.svelte';
   import Switch from '../components/Switch.svelte';
   import { clock, speed } from '../format';
+  import { guardLook } from '../guard';
   import { countryPlace, homePlace, type Place } from '../globe/places';
   import { ru } from '../i18n/ru';
   import { prefs } from '../prefs.svelte';
@@ -26,7 +27,6 @@
     describe,
     displayName,
     flagOf,
-    guardLook,
     pingTone,
     selectedServer,
     sortedServers,
@@ -146,16 +146,6 @@
     { value: 'global', label: t.quick.modeGlobal },
   ];
 
-  const guardText = $derived(
-    {
-      on: t.quick.guardOn,
-      off: t.quick.guardOff,
-      idle: t.quick.guardIdle,
-      blocking: t.quick.guardBlocking,
-      not_ready: t.quick.guardNotReady,
-    }[guard],
-  );
-
   function hide(id: string | null): void {
     if (id) void daemon.act(id, 'hide');
   }
@@ -188,7 +178,7 @@
       </Banner>
     {/if}
 
-    <section class="hero {picture.tone}">
+    <section class="hero {picture.tone}" class:horizon={prefs.homeVisual === 'horizon'}>
       <!-- The state is told above the globe, in the globe's own colours: the
            word, the ball, its glow and the ring of the button read as one. -->
       <header class="status">
@@ -219,6 +209,7 @@
             />
           {:else}
             <ShaderStage
+              visual={prefs.homeVisual}
               tone={picture.tone}
               beam={picture.vpnRail}
               rate={vpnPath ? vpnPath.down + vpnPath.up : null}
@@ -276,8 +267,8 @@
             </button>
           </h3>
           <div class="lock {guard}">
-            <Icon name={s.guard.enabled ? 'lock' : 'unlock'} size={16} />
-            <span class="grow">{guardText}</span>
+            <Icon name={s.guard.engaged ? 'lock' : 'unlock'} size={16} />
+            <span class="grow" role="status">{t.quick.guardStatus[guard]}</span>
             <Hint text={guard === 'not_ready' ? t.quick.guardNotReadyHint : t.quick.guardHint}>
               {#snippet children(describedby)}
                 <span aria-describedby={describedby}>
@@ -330,6 +321,7 @@
 {#if aboutGuard}
   <GuardDialog
     enabled={s.guard.enabled}
+    status={guard}
     ontoggle={(on) => daemon.setGuard(on)}
     onsettings={() => {
       aboutGuard = false;
@@ -428,6 +420,12 @@
     --globe: clamp(200px, min(100vh - 392px, 100vw - 580px), 380px);
   }
 
+  /* The accretion disc extends sideways. Reserve the width of both
+     controls even at the minimum window size. */
+  .hero.horizon {
+    --globe: clamp(240px, 100vw - 580px, 560px);
+  }
+
   .status {
     grid-column: 1 / -1;
     display: flex;
@@ -504,6 +502,17 @@
     transform: translate(-50%, -50%);
   }
 
+  .horizon .disc {
+    top: 47%;
+    width: min(100cqw + 32px, 132cqh);
+    height: auto;
+    aspect-ratio: 4 / 3;
+  }
+
+  .horizon .disc::before {
+    content: none;
+  }
+
   /* The air round the ball glows with the state; the ball itself covers
      the middle of the glow, so only a rim of light is left round it. */
   .disc::before {
@@ -551,6 +560,10 @@
     top: 90%;
     left: 50%;
     transform: translate(-50%, -50%);
+  }
+
+  .horizon .power {
+    top: calc(78% + 36px);
   }
 
   .knob {
@@ -671,7 +684,7 @@
     color: var(--bad);
   }
 
-  .lock.not_ready :global(svg) {
+  .lock.not_ready {
     color: var(--warn);
   }
 

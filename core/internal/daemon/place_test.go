@@ -52,13 +52,18 @@ func startPlaceRig(t *testing.T, paths store.Paths, f *fakeGeo) *rig {
 	return r
 }
 
-// First run: nothing known, so the daemon asks at once, keeps the answer
-// and says so in the journal.
-func TestPlaceIsLookedUpOnTheFirstRun(t *testing.T) {
+func TestFirstRunRequiresPlaceOptIn(t *testing.T) {
 	f := newFakeGeo(t)
 	paths := newData(t)
 	r := startPlaceRig(t, paths, f)
+	if st := r.state(); st.Settings.DetectPlace || st.Place != nil || f.hits.Load() != 0 {
+		t.Fatal("automatic location must be off on first run")
+	}
+	r.call(proto.MethodPlaceDetect, nil, nil)
 	r.waitState("место по IP", func(st proto.State) bool { return st.Place != nil })
+	if !r.last.Settings.DetectPlace || f.hits.Load() != 1 {
+		t.Fatal("explicit opt-in must perform a single lookup")
+	}
 	p := r.last.Place
 	if p.City != "Москва" || p.Source != proto.PlaceIP || deref(p.Country) != "RU" || p.Lat != 55.7558 || p.At.IsZero() {
 		t.Errorf("место: %+v", p)
@@ -88,7 +93,7 @@ func TestPlaceIsLookedUpOnTheFirstRun(t *testing.T) {
 	r2 := startPlaceRig(t, paths, f)
 	var st proto.State
 	r2.call(proto.MethodStateGet, nil, &st)
-	if st.Place == nil || st.Place.City != "Москва" {
+	if !st.Settings.DetectPlace || st.Place == nil || st.Place.City != "Москва" {
 		t.Errorf("место не пережило перезапуск: %+v", st.Place)
 	}
 	if f.hits.Load() != before {
@@ -102,6 +107,7 @@ func TestManualPlaceStandsUntilDetectIsAsked(t *testing.T) {
 	f := newFakeGeo(t)
 	paths := newData(t)
 	r := startPlaceRig(t, paths, f)
+	r.call(proto.MethodPlaceDetect, nil, nil)
 	r.waitState("место по IP", func(st proto.State) bool { return st.Place != nil })
 
 	ru := "ru"
@@ -116,7 +122,7 @@ func TestManualPlaceStandsUntilDetectIsAsked(t *testing.T) {
 	r2 := startPlaceRig(t, paths, f)
 	var st proto.State
 	r2.call(proto.MethodStateGet, nil, &st)
-	if st.Place == nil || st.Place.Source != proto.PlaceManual {
+	if st.Settings.DetectPlace || st.Place == nil || st.Place.Source != proto.PlaceManual {
 		t.Fatalf("ручное место не пережило перезапуск: %+v", st.Place)
 	}
 	if f.hits.Load() != before {
@@ -135,7 +141,7 @@ func TestManualPlaceStandsUntilDetectIsAsked(t *testing.T) {
 func TestPlaceDetectFailureKeepsThePlace(t *testing.T) {
 	f := newFakeGeo(t)
 	r := startPlaceRig(t, newData(t), f)
-	r.waitState("место по IP", func(st proto.State) bool { return st.Place != nil })
+	r.call(proto.MethodPlaceSet, proto.PlaceSetParams{Lat: 55.75, Lon: 37.62, City: "Москва"}, nil)
 
 	f.answer(200, `{"status":"fail","message":"reserved range"}`)
 	err := r.tryCall(proto.MethodPlaceDetect, nil, nil)
@@ -145,7 +151,7 @@ func TestPlaceDetectFailureKeepsThePlace(t *testing.T) {
 	}
 	var st proto.State
 	r.call(proto.MethodStateGet, nil, &st)
-	if st.Place == nil || st.Place.City != "Москва" {
+	if st.Settings.DetectPlace || st.Place == nil || st.Place.City != "Москва" || st.Place.Source != proto.PlaceManual {
 		t.Errorf("неудача не должна стирать место: %+v", st.Place)
 	}
 }
@@ -194,8 +200,10 @@ func TestPlaceSetChecksItsParams(t *testing.T) {
 func TestDetectPlaceOffSkipsGeoLookups(t *testing.T) {
 	f := newFakeGeo(t)
 	paths := newData(t)
+	// Older releases silently wrote true as part of saving any setting.
 	def := proto.DefaultSettings()
-	def.DetectPlace = false
+	def.DetectPlace = true
+	def.Failover = true
 	if err := store.SaveJSON(paths.SettingsFile(), def); err != nil {
 		t.Fatal(err)
 	}
@@ -203,17 +211,14 @@ func TestDetectPlaceOffSkipsGeoLookups(t *testing.T) {
 	r := startPlaceRig(t, paths, f)
 	var st proto.State
 	r.call(proto.MethodStateGet, nil, &st)
-	if st.Settings.DetectPlace {
-		t.Fatal("detectPlace должен быть выключен")
+	if st.Settings.DetectPlace || !st.Settings.Failover {
+		t.Fatal("upgrade must reset implicit location permission only")
 	}
 	if st.Place != nil {
 		t.Errorf("при выключенном detectPlace место не должно определяться: %+v", st.Place)
 	}
 	if f.hits.Load() != 0 {
 		t.Errorf("при выключенном detectPlace геосервис не должен дёргаться, было %d запросов", f.hits.Load())
-	}
-	if match, hosts := r.d.selfRule(); match != "" || len(hosts) != 0 {
-		t.Errorf("при выключенном detectPlace selfRule должен быть пустым, получили %q %v", match, hosts)
 	}
 
 	// Switching back on triggers an automatic lookup at once.
@@ -238,5 +243,29 @@ func TestDetectPlaceOffSkipsGeoLookups(t *testing.T) {
 	}
 	if f.hits.Load() != before {
 		t.Error("после перезапуска с detectPlace=false геосервис не должен дёргаться")
+	}
+}
+
+func TestPlaceRuleReadyForOptInWhileConnected(t *testing.T) {
+	// Use a hostname for the rule only. A loopback IP has no domain rule.
+	d := &Daemon{opts: Options{Locator: geo.New("http://geo.example.com/")}}
+	if match, hosts := d.selfRule(); match == "" || len(hosts) != 1 || hosts[0] != "geo.example.com" {
+		t.Errorf("a later opt-in must work without restarting the engine, got %q %v", match, hosts)
+	}
+}
+
+func TestManualCityCancelsPendingLookup(t *testing.T) {
+	f := newFakeGeo(t)
+	r := startPlaceRig(t, newData(t), f)
+	f.mu.Lock() // hold the response until after place.set
+	defer f.mu.Unlock()
+	reply := r.d.handle(nil, proto.MethodPlaceDetect, nil)
+	r.eventually("lookup started", func() bool { return f.hits.Load() == 1 })
+	r.call(proto.MethodPlaceSet, proto.PlaceSetParams{Lat: 55.79, Lon: 49.12, City: "Казань"}, nil)
+	if _, err := reply(); err == nil {
+		t.Fatal("pending lookup must be cancelled")
+	}
+	if s := r.state(); s.Settings.DetectPlace || s.Place == nil || s.Place.City != "Казань" {
+		t.Fatalf("manual place must win: %+v", s.Place)
 	}
 }

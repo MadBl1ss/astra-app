@@ -315,6 +315,11 @@
       <Button icon="plus" onclick={() => (dialog = { kind: 'add' })}>{t.add}</Button>
     </div>
   </header>
+  {#if s.vpn.routeSync}
+    <p class="testline" role="status">
+      {s.vpn.routeSync === 'applying' ? ru.state.switching : ru.state.unconfirmedSub}
+    </p>
+  {/if}
   <div
     class="progress"
     class:on={busy === 'updating_subs' || overall?.preparing}

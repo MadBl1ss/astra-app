@@ -1,17 +1,18 @@
 <script lang="ts">
+  import { HORIZON_FRAGMENT_SRC } from '../home/horizon';
   import { ORB_FRAGMENT_SRC, VERTEX_SRC } from '../home/shaders';
+  import type { HomeVisual } from '../prefs.svelte';
   import type { RailLook, Tone } from '../view';
 
-  // WebGL2 stage for the "Сфера" Home visual: a slow, dark optical crystal
-  // sphere with 3-channel chromatic liquid-light caustics that needs no IP
-  // geolocation. Hidden from screen readers: the status text next to it says
-  // the same thing in words.
+  // Both shader visuals share the same palette, motion and traffic response.
   let {
+    visual,
     tone,
     beam,
     rate,
     active,
   }: {
+    visual: Exclude<HomeVisual, 'globe'>;
     tone: Tone;
     beam: RailLook;
     /** Bytes per second through the VPN; null when not known yet. */
@@ -33,6 +34,7 @@
   interface CompiledProgram {
     program: WebGLProgram;
     uRes: WebGLUniformLocation | null;
+    uView: WebGLUniformLocation | null;
     uTime: WebGLUniformLocation | null;
     uRealTime: WebGLUniformLocation | null;
     uColA: WebGLUniformLocation | null;
@@ -105,8 +107,7 @@
   }
 
   let gl: WebGL2RenderingContext | null = null;
-  let fallback2d = false;
-  let compiled: CompiledProgram | null = null;
+  let compiled = $state.raw<CompiledProgram | null>(null);
 
   function compileShader(ctx: WebGL2RenderingContext, type: number, source: string): WebGLShader | null {
     const shader = ctx.createShader(type);
@@ -121,11 +122,10 @@
     return shader;
   }
 
-  function ensureProgram(ctx: WebGL2RenderingContext): CompiledProgram | null {
-    if (compiled) return compiled;
+  function createProgram(ctx: WebGL2RenderingContext, fragment: string): CompiledProgram | null {
     const vert = compileShader(ctx, ctx.VERTEX_SHADER, VERTEX_SRC);
     if (!vert) return null;
-    const frag = compileShader(ctx, ctx.FRAGMENT_SHADER, ORB_FRAGMENT_SRC);
+    const frag = compileShader(ctx, ctx.FRAGMENT_SHADER, fragment);
     if (!frag) {
       ctx.deleteShader(vert);
       return null;
@@ -146,9 +146,10 @@
       ctx.deleteProgram(program);
       return null;
     }
-    compiled = {
+    return {
       program,
       uRes: ctx.getUniformLocation(program, 'uRes'),
+      uView: ctx.getUniformLocation(program, 'uView'),
       uTime: ctx.getUniformLocation(program, 'uTime'),
       uRealTime: ctx.getUniformLocation(program, 'uRealTime'),
       uColA: ctx.getUniformLocation(program, 'uColA'),
@@ -161,10 +162,10 @@
       uActivity: ctx.getUniformLocation(program, 'uActivity'),
       uDegraded: ctx.getUniformLocation(program, 'uDegraded'),
     };
-    return compiled;
   }
 
   $effect(() => {
+    void contextRev;
     if (!canvas) return;
     const el = canvas;
     gl = el.getContext('webgl2', {
@@ -178,7 +179,8 @@
       preserveDrawingBuffer: true,
       powerPreference: 'low-power',
     });
-    fallback2d = !gl;
+    const fragment = visual === 'horizon' ? HORIZON_FRAGMENT_SRC : ORB_FRAGMENT_SRC;
+    compiled = gl ? createProgram(gl, fragment) : null;
 
     const onLost = (event: Event) => {
       event.preventDefault();
@@ -211,6 +213,22 @@
   let activity = 0;
   let degraded = 0;
   let seeded = false;
+
+  // Only tilt the disc. The centre and power button stay fixed.
+  let aimX = 0;
+  let aimY = 0;
+  let viewX = 0;
+  let viewY = 0;
+
+  function aim(event: PointerEvent): void {
+    if (visual !== 'horizon' || calm || !box.w || !box.h) return;
+    aimX = (2 * event.offsetX) / box.w - 1;
+    aimY = 1 - (2 * event.offsetY) / box.h;
+  }
+
+  function resetView(): void {
+    aimX = aimY = 0;
+  }
 
   const ease = (from: number, to: number, k: number) => from + (to - from) * k;
 
@@ -245,7 +263,10 @@
     const el = canvas;
     if (!el || box.w === 0 || box.h === 0) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Keep fine filaments smooth on small canvases and cap the GPU work on HiDPI.
+    const dpr = visual === 'horizon'
+      ? Math.min(2, 880 / box.w, Math.max(window.devicePixelRatio || 1, 540 / box.w))
+      : Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.round(box.w * dpr));
     const h = Math.max(1, Math.round(box.h * dpr));
     if (el.width !== w || el.height !== h) {
@@ -264,7 +285,7 @@
     cSpark = easeRgb(cSpark, want.spark, kc);
     cBed = want.bed;
 
-    const wantLoad = beam === 'flow' ? load(rate) : 0;
+    const wantLoad = beam === 'flow' && !calm ? load(rate) : 0;
     smoothLoad = snap || !seeded ? wantLoad : ease(smoothLoad, wantLoad, 1 - Math.exp(-dt / 0.65));
 
     const wantMood: [number, number, number, number] = [
@@ -283,20 +304,18 @@
     degraded = ease(degraded, beam === 'flow' && tone === 'warn' ? 1 : 0, km);
     seeded = true;
 
-    // Serene, slow-motion optical glass drift: calm enough to feel hypnotic,
-    // nudging gently faster only under active live traffic.
+    // Both visuals pick up speed during active traffic.
     const pace = 0.075 + 0.095 * activity + 0.11 * smoothLoad * mood[0] + 0.16 * mood[1];
     phase += dt * pace;
     realClock += dt;
 
-    if (fallback2d || !gl) {
-      drawFallback(el, w, h, ca, cb, cBed);
+    if (!gl || !compiled) {
+      if (!gl && visual === 'orb') drawFallback(el, w, h, ca, cb, cBed);
       return;
     }
     if (gl.isContextLost()) return;
 
-    const prog = ensureProgram(gl);
-    if (!prog) return;
+    const prog = compiled;
 
     gl.viewport(0, 0, w, h);
     gl.clearColor(0, 0, 0, 0);
@@ -304,6 +323,12 @@
     gl.useProgram(prog.program);
 
     gl.uniform2f(prog.uRes, w, h);
+    if (prog.uView) {
+      const k = 1 - Math.exp(-dt / 0.32);
+      viewX = snap ? 0 : ease(viewX, aimX, k);
+      viewY = snap ? 0 : ease(viewY, aimY, k);
+      gl.uniform2f(prog.uView, viewX, viewY);
+    }
     gl.uniform1f(prog.uTime, phase);
     gl.uniform1f(prog.uRealTime, realClock);
     gl.uniform3f(prog.uColA, ca[0], ca[1], ca[2]);
@@ -321,7 +346,7 @@
 
   $effect(() => {
     void [contextRev];
-    if (!canvas || !active || calm) return;
+    if (!canvas || !active || calm || (!compiled && visual === 'horizon')) return;
     let drawn = 0;
     draw(performance.now(), false);
     let frame = requestAnimationFrame(function tick(now) {
@@ -338,17 +363,47 @@
   });
 
   $effect(() => {
-    void [tone, beam, rate, box.w, box.h, themeRev, contextRev];
-    if (canvas && box.w > 0 && box.h > 0 && (calm || !active)) draw(performance.now(), true);
+    if (canvas && active && calm) draw(performance.now(), true);
   });
 </script>
 
-<canvas bind:this={canvas} aria-hidden="true"></canvas>
+<canvas bind:this={canvas} aria-hidden="true" onpointermove={aim} onpointerleave={resetView}></canvas>
+{#if !compiled && visual === 'horizon'}
+  <!-- Static silhouette for webviews without WebGL2. -->
+  <svg class="shadow" viewBox="0 0 600 450" aria-hidden="true">
+    <defs>
+      <linearGradient id="horizon-light">
+        <stop stop-color="var(--a)" />
+        <stop offset="1" stop-color="var(--b)" />
+      </linearGradient>
+      <path
+        id="horizon-disc"
+        d="M-274 0 C-250 -12 -151 0 -130 -47 C-91 -145 91 -145 130 -47 C151 0 250 -12 274 0 Q0 44 -274 0Z"
+      />
+    </defs>
+    <g transform="translate(300 225) rotate(-17)" stroke="url(#horizon-light)" fill="none">
+      <circle r="100" fill="black" stroke-width="2" />
+      <path d="M-103 10 A104 104 0 0 0 103 10" stroke-width="4" opacity="0.55" />
+      <use href="#horizon-disc" stroke-width="14" opacity="0.32" />
+      <use href="#horizon-disc" transform="scale(1.04 1.12)" stroke-width="2" opacity="0.75" />
+      <use href="#horizon-disc" stroke-width="5" />
+      <path d="M-274 0 Q0 62 274 0" stroke-width="3" />
+      <path d="M-240 4 Q-160 13 -25 22" stroke="white" stroke-width="2" />
+    </g>
+  </svg>
+{/if}
 
 <style>
   canvas {
     display: block;
     width: 100%;
     height: 100%;
+  }
+
+  .shadow {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    filter: drop-shadow(0 0 5px var(--a)) drop-shadow(0 0 13px var(--b));
   }
 </style>

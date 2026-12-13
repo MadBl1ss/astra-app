@@ -331,6 +331,7 @@
             inputmode="url"
             mono
             icon="link"
+            note={linkKind(link) === 'sub' ? ru.addDialog.privacy : null}
             {error}
             disabled={busy}
           />

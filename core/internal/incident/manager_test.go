@@ -530,7 +530,7 @@ func TestFailoverIsToldOnceAndEndsQuietly(t *testing.T) {
 		Diag: d, Level: s.level, Server: Named{ID: "a-DE", Name: "Германия"},
 		Moved: &Named{ID: "b-NL", Name: "Нидерланды"},
 	}))
-	if len(s.toasts) != 1 || s.toasts[0].Title != "Германия не отвечает, включён Нидерланды" ||
+	if len(s.toasts) != 1 || s.toasts[0].Title != "Германия не отвечает, выбираю Нидерланды" ||
 		s.toasts[0].Severity != proto.SeverityProblem || len(s.toasts[0].Actions) != 1 {
 		t.Fatalf("уведомление о запасном сервере: %+v", s.toasts)
 	}

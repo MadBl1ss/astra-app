@@ -62,7 +62,7 @@
     inputmode="url"
     mono
     {error}
-    note={busy && isSub ? t.busySub : t.note}
+    note={isSub ? (busy ? t.busySub : t.privacy) : t.note}
     disabled={busy}
     onenter={submit}
   />

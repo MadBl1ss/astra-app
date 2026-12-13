@@ -4,14 +4,14 @@
 /** The subscription's name after a favourite's: none, grey, or tinted. */
 export type TagLook = 'off' | 'mono' | 'color';
 
-/** What sits in the middle of Home: the Earth with a beam, or a glass orb that needs no location. */
-export type HomeVisual = 'globe' | 'orb';
+/** Only the globe uses the location of the computer. */
+export type HomeVisual = 'globe' | 'orb' | 'horizon';
 
 const TAGS_KEY = 'strelka.subTags';
 const VISUAL_KEY = 'strelka.homeVisual';
 
 function isHomeVisual(value: string | null): value is HomeVisual {
-  return value === 'globe' || value === 'orb';
+  return value === 'globe' || value === 'orb' || value === 'horizon';
 }
 
 function loadTags(): TagLook {

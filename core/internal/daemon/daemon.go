@@ -142,6 +142,22 @@ type desiredFile struct {
 	Desired string `json:"desired"`
 }
 
+// Older versions wrote detectPlace=true even if the user never chose it.
+// Keep consent local to the settings file, outside the RPC settings contract.
+type settingsFile struct {
+	proto.Settings
+	PlaceOptIn bool `json:"placeOptIn,omitempty"`
+}
+
+func (d *Daemon) saveSettings(s proto.Settings) *proto.Error {
+	if err := store.SaveJSON(d.opts.Paths.SettingsFile(), settingsFile{Settings: s, PlaceOptIn: s.DetectPlace}); err != nil {
+		d.opts.Logf("saving the settings: %v", err)
+		return proto.Errorf(proto.CodeInvalid, "Не удалось сохранить настройки. Проверь свободное место на диске.")
+	}
+	d.st.Settings = s
+	return nil
+}
+
 type rpcCall struct {
 	conn   *ipc.Conn
 	method string
@@ -205,6 +221,7 @@ type Daemon struct {
 	stats   *stats.Stats
 	pings   map[string]ping
 	planGen uint64
+	applied engineRoute // last confirmed choice for this instance of sing-box
 
 	boxReady   bool
 	xrayReady  bool
@@ -285,11 +302,12 @@ func New(opts Options) (*Daemon, error) {
 		d.st.VPN.Desired = proto.DesiredOn
 	}
 
-	settings, err := store.LoadJSON(opts.Paths.SettingsFile(), proto.DefaultSettings())
+	settings, err := store.LoadJSON(opts.Paths.SettingsFile(), settingsFile{Settings: proto.DefaultSettings()})
 	if err != nil {
 		opts.Logf("settings unreadable, using defaults: %v", err)
 	}
-	d.st.Settings = cleanSettings(settings)
+	settings.DetectPlace = settings.DetectPlace && settings.PlaceOptIn
+	d.st.Settings = cleanSettings(settings.Settings)
 	d.st.Guard.Enabled, d.st.Guard.AllowLAN = d.st.Settings.Guard, d.st.Settings.AllowLAN
 
 	if d.prof, err = profile.Load(opts.Paths.ProfileFile()); err != nil {
@@ -429,8 +447,7 @@ func (d *Daemon) loop(ctx context.Context) {
 		}
 	}
 	d.checkSubs()
-	// Right away rather than with the first minute: on a first run the
-	// globe would otherwise start from the time zone's guess.
+	// Only previously opted-in profiles can refresh their city at startup.
 	d.autoPlace(time.Now())
 	d.touch()
 
@@ -504,6 +521,7 @@ func (d *Daemon) loop(ctx context.Context) {
 
 func (d *Daemon) shutdown() {
 	d.live.Store(false)
+	d.cancelPlace()
 	if d.test != nil {
 		d.test.cancel()
 	}
@@ -956,6 +974,10 @@ func (d *Daemon) setPhase(phase string) {
 		return
 	}
 	d.st.VPN.Phase = phase
+	if phase != proto.PhaseOn {
+		d.st.VPN.RouteSync = ""
+		d.applied = engineRoute{}
+	}
 	now := time.Now().UTC().Truncate(time.Second)
 	d.st.VPN.Since = nil
 	if phase == proto.PhaseOn {
