@@ -320,10 +320,10 @@ func TestFailoverSwitchesOnceAndStays(t *testing.T) {
 	if sel := r.last.Server.Selected; sel == nil || *sel != "t-NL" || r.fake().Now != "t-NL" {
 		t.Errorf("после возвращения прежнего сервера выбран %v", sel)
 	}
-	if len(r.toasts) != 1 || r.toasts[0].Title != "Germany не отвечает, включён Netherlands" || r.toasts[0].Severity != proto.SeverityProblem {
+	if len(r.toasts) != 1 || r.toasts[0].Title != "Germany не отвечает, выбираю Netherlands" || r.toasts[0].Severity != proto.SeverityProblem {
 		t.Errorf("уведомления: %s", r.toastTitles())
 	}
-	if p := r.problems(); len(p) != 1 || !strings.Contains(p[0].Text, "Запасной сервер включился сам") {
+	if p := r.problems(); len(p) != 1 || !strings.Contains(p[0].Text, "Переключаюсь на запасной сервер") {
 		t.Errorf("записи: %+v", p)
 	}
 	for _, e := range r.journal {

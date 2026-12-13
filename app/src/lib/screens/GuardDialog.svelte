@@ -3,38 +3,45 @@
   import Dialog from '../components/Dialog.svelte';
   import Icon, { type IconName } from '../components/Icon.svelte';
   import { ru } from '../i18n/ru';
+  import type { GuardLook } from '../guard';
 
   // How Kill-switch behaves in each situation, with a way to toggle it right
   // while reading about it (mirrors ModeDialog).
   let {
     enabled,
+    status,
     ontoggle,
     onsettings,
     onclose,
   }: {
     enabled: boolean;
+    status: GuardLook;
     ontoggle: (on: boolean) => void;
     onsettings: () => void;
     onclose: () => void;
   } = $props();
 
   const t = ru.guardDialog;
+  const active = $derived(status === 'on' || status === 'blocking');
   const icons: readonly IconName[] = ['shield', 'lock', 'unlock'];
 </script>
 
 <Dialog title={t.title} width={580} {onclose}>
   <p class="intro">{t.intro}</p>
 
-  <div class="status" class:on={enabled}>
-    <span class="badge"><Icon name={enabled ? 'lock' : 'unlock'} size={17} /></span>
+  <div class="status" class:on={status === 'on'} class:warn={status === 'not_ready' || status === 'blocking'}>
+    <span class="badge"><Icon name={active ? 'lock' : 'unlock'} size={17} /></span>
     <span class="state">
       <strong>{t.title}</strong>
-      <span>{enabled ? t.nowOn : t.nowOff}</span>
+      <span role="status">{ru.quick.guardStatus[status]}</span>
     </span>
     <Button variant="ghost" onclick={() => ontoggle(!enabled)}>
       {enabled ? t.turnOff : t.turnOn}
     </Button>
   </div>
+  {#if status === 'not_ready'}
+    <p class="warning" role="alert">{ru.quick.guardNotReadyHint}</p>
+  {/if}
 
   <div class="cards">
     {#each t.cards as card, i (card.title)}
@@ -111,6 +118,10 @@
 
   .status.on .state span {
     color: var(--vpn);
+  }
+
+  .status.warn .state span, .status.warn .badge, .warning {
+    color: var(--warn);
   }
 
   .cards {

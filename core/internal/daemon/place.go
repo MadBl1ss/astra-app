@@ -31,9 +31,11 @@ const (
 
 // placeState belongs to the loop.
 type placeState struct {
-	locating bool            // a lookup is on its way
-	tried    time.Time       // the last automatic attempt
-	waiters  []chan rpcReply // place.detect calls waiting for it
+	locating   bool // a lookup is on its way
+	cancel     context.CancelFunc
+	generation uint64
+	tried      time.Time       // the last automatic attempt
+	waiters    []chan rpcReply // place.detect calls waiting for it
 }
 
 func (d *Daemon) loadPlace() {
@@ -60,7 +62,9 @@ func (d *Daemon) setPlace(p proto.Place) {
 // selfRule is what the engine's config needs to send the daemon's lookup
 // past the VPN: the daemon's own path and the service's name.
 func (d *Daemon) selfRule() (match string, hosts []string) {
-	if d.opts.Locator == nil || !d.st.Settings.DetectPlace {
+	// A user may opt in while already connected. Keep this narrow rule
+	// ready without restarting the VPN. Only autoPlace initiates background lookups.
+	if d.opts.Locator == nil {
 		return "", nil
 	}
 	host := d.opts.Locator.Host()
@@ -92,16 +96,33 @@ func (d *Daemon) autoPlace(now time.Time) {
 func (d *Daemon) locate() {
 	d.ps.locating = true
 	loc := d.opts.Locator
+	gen := d.ps.generation
+	ctx, cancel := context.WithTimeout(context.Background(), geo.Timeout)
+	d.ps.cancel = cancel
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), geo.Timeout)
 		defer cancel()
 		p, err := loc.Locate(ctx)
-		d.post(func() { d.located(p, err) })
+		d.post(func() {
+			if gen == d.ps.generation {
+				d.located(p, err)
+			}
+		})
 	}()
+}
+
+func (d *Daemon) cancelPlace() {
+	if d.ps.cancel != nil {
+		d.ps.cancel()
+	}
+	for _, w := range d.ps.waiters {
+		w <- rpcReply{err: proto.Errorf(proto.CodeInvalid, "Определение города отменено.")}
+	}
+	d.ps = placeState{generation: d.ps.generation + 1}
 }
 
 func (d *Daemon) located(p geo.Place, err error) {
 	d.ps.locating = false
+	d.ps.cancel = nil
 	waiters := d.ps.waiters
 	d.ps.waiters = nil
 	if err != nil {
@@ -119,6 +140,18 @@ func (d *Daemon) located(p geo.Place, err error) {
 	// was on its way: discard it. An explicit place.detect still answers.
 	if len(waiters) == 0 && (!d.st.Settings.DetectPlace || (d.st.Place != nil && d.st.Place.Source == proto.PlaceManual)) {
 		return
+	}
+	// Clicking "detect" is explicit consent. A failed lookup never opts
+	// the user into future automatic retries.
+	if len(waiters) != 0 && !d.st.Settings.DetectPlace {
+		settings := d.st.Settings
+		settings.DetectPlace = true
+		if perr := d.saveSettings(settings); perr != nil {
+			for _, w := range waiters {
+				w <- rpcReply{err: perr}
+			}
+			return
+		}
 	}
 	prev := d.st.Place
 	next := proto.Place{
@@ -181,6 +214,14 @@ func (d *Daemon) placeSet(c rpcCall) (any, *proto.Error) {
 		}
 		next.Country = &code
 	}
+	if d.st.Settings.DetectPlace {
+		settings := d.st.Settings
+		settings.DetectPlace = false
+		if err := d.saveSettings(settings); err != nil {
+			return nil, err
+		}
+	}
+	d.cancelPlace()
 	d.setPlace(next)
 	d.log(proto.CatSystem, proto.LevelInfo, "Место на глобусе выбрано вручную.")
 	return nil, nil

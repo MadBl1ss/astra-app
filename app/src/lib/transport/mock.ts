@@ -171,8 +171,9 @@ export class MockTransport implements Transport {
     this.#vpnRate = t.down > 0 ? { up: t.up, down: t.down } : { up: 18_234, down: 912_340 };
     this.#seedJournal(scenario === MANY);
     this.#seedConns();
-    // Like the daemon on its first run: the place is asked for at once unless disabled.
-    if (state.place === null && state.settings.detectPlace && this.#reachable) setTimeout(() => this.#located(), 1500);
+    if (state.place === null && state.settings.detectPlace && this.#reachable) {
+      setTimeout(() => { if (state.settings.detectPlace && !state.place) this.#located(); }, 1500);
+    }
     if (scenario === TOASTS) this.#demoToasts();
     if (state.servers.length === 0) this.#seedLegacy(options.legacy ?? null);
     setTimeout(() => this.#setStatus(this.#reachable ? 'connected' : 'disconnected'), 120);
@@ -373,7 +374,10 @@ export class MockTransport implements Transport {
       case 'legacy.retire':
         return this.#legacyRetire();
       case 'place.detect':
-        return this.#soon(700, () => this.#located());
+        return this.#soon(700, () => {
+          s.settings.detectPlace = true;
+          return this.#located();
+        });
       case 'place.set': {
         const lat = p.lat as number;
         const lon = p.lon as number;
@@ -381,6 +385,7 @@ export class MockTransport implements Transport {
         if (!(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) || city === '') {
           throw new RpcError(ErrorCode.invalidParams, text.placeBad);
         }
+        s.settings.detectPlace = false;
         s.place = { lat, lon, city, country: (p.country as string | undefined) ?? null, source: 'manual', at: now() };
         this.#log('system', 'info', text.placeChosen);
         this.#touch();
@@ -1049,7 +1054,9 @@ export class MockTransport implements Transport {
     }
     if (patch.guard !== undefined) this.#log('guard', 'info', patch.guard ? text.guardOn : text.guardOff);
     if (patch.subWarnings !== undefined || patch.serverWarnings !== undefined) this.#seeHidden();
-    if (patch.detectPlace && !before.detectPlace && s.place === null) this.#later(400, () => this.#located());
+    if (patch.detectPlace && !before.detectPlace && s.place === null) {
+      this.#later(400, () => { if (s.settings.detectPlace && !s.place) this.#located(); });
+    }
     this.#touch();
     // These are baked into the engine's config.
     const rebuild =

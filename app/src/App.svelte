@@ -27,11 +27,11 @@
     const s = daemon.state;
     if (!s) return;
     if (firstRun === null) firstRun = s.servers.length === 0 && s.subs.length === 0;
-    // Keep the daemon's IP geolocation off if the window already has the sphere
-    // saved from an earlier run (but never mutate daemon settings for `?visual=`).
+    // Only the globe uses IP geolocation. A preview via `?visual=` must
+    // never change the daemon's settings.
     if (!placeSynced && !prefs.forcedVisual) {
       placeSynced = true;
-      if (prefs.homeVisual === 'orb' && s.settings.detectPlace) {
+      if (prefs.homeVisual !== 'globe' && s.settings.detectPlace) {
         void daemon.call('settings.set', { patch: { detectPlace: false } }).catch(() => {});
       }
     }

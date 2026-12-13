@@ -100,8 +100,8 @@ func describe(kind string, in Input, unstable bool) (title, body string) {
 	switch kind {
 	case proto.VerdictServerDown:
 		if in.Moved != nil {
-			return fmt.Sprintf("%s не отвечает, включён %s", server, in.Moved.title()),
-				"Запасной сервер включился сам. Вернуться на прежний можно в списке серверов."
+			return fmt.Sprintf("%s не отвечает, выбираю %s", server, in.Moved.title()),
+				"Переключаюсь на запасной сервер. Вернуться на прежний можно в списке серверов."
 		}
 		return fmt.Sprintf("Сервер %s не отвечает", server),
 			join("Интернет есть, другие серверы работают.", hintText(in.Hint))

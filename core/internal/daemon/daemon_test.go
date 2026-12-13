@@ -219,7 +219,9 @@ func (r *rig) shutdown() {
 	case <-time.After(20 * time.Second):
 		r.t.Error("служба не завершилась")
 	}
-	r.c.Close()
+	if r.c != nil {
+		r.c.Close()
+	}
 }
 
 func (r *rig) call(method string, params, result any) {

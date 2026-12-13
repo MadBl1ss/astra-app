@@ -128,6 +128,8 @@ const (
 )
 
 type VPN struct {
+	// RouteSync is set while the selected server and mode are unconfirmed.
+	RouteSync  string     `json:"routeSync,omitempty"` // applying | failed
 	Desired    string     `json:"desired"`
 	Phase      string     `json:"phase"`
 	Since      *time.Time `json:"since"` // when phase became "on"
@@ -329,7 +331,7 @@ func DefaultSettings() Settings {
 		StartOnBoot:     true,
 		Rating:          true,
 		RouteWSL:        true,
-		DetectPlace:     true,
+		DetectPlace:     false,
 	}
 }
 

@@ -18,7 +18,8 @@
   import { toasts } from '../toasts.svelte';
   import { inWindow } from '../transport';
   import { updates as appUpdates } from '../update.svelte';
-  import { flagOfCode, guardLook } from '../view';
+  import { guardLook } from '../guard';
+  import { flagOfCode } from '../view';
   import DiagDialog from './DiagDialog.svelte';
 
   let { state: s }: { state: State } = $props();
@@ -104,12 +105,12 @@
   const homeVisuals: readonly { value: HomeVisual; label: string }[] = [
     { value: 'globe', label: t.homeVisualGlobe },
     { value: 'orb', label: t.homeVisualOrb },
+    { value: 'horizon', label: t.homeVisualHorizon },
   ];
 
   function pickHomeVisual(visual: HomeVisual): void {
     prefs.setHomeVisual(visual);
-    const wantDetect = visual === 'globe';
-    if (shown.detectPlace !== wantDetect) void set('detectPlace', wantDetect);
+    if (visual !== 'globe' && shown.detectPlace) void set('detectPlace', false);
   }
 
   let trayAtLogin = $state<boolean | null>(null);
@@ -177,7 +178,7 @@
   const cityItems: SelectItem[] = CITIES.map((c) => ({ value: c.id, label: c.name, flag: flagOfCode(c.country) }));
   const chosenCity = $derived(s.place?.source === 'manual' ? (cityOf(s.place)?.id ?? null) : null);
   const placeNote = $derived(
-    !s.place ? t.placeNone : s.place.source === 'manual' ? t.placeManual(s.place.city) : t.placeIp(s.place.city),
+    !s.place ? t.placeNone : s.place.source === 'manual' ? t.placeManual(s.place.city) : t.placeIp(s.place.city, shown.detectPlace),
   );
   let placeBusy = $state(false);
   let placeError = $state<string | null>(null);
@@ -299,12 +300,12 @@
     <div class="card">
       <SettingRow
         label={t.guard}
-        note={t.guardNote}
+        note={`${ru.quick.guardStatus[guard]}. ${t.guardNote}`}
         warn={guard === 'not_ready' ? ru.quick.guardNotReadyHint : null}
         error={errors.guard}
       >
         {#snippet children()}
-          <Switch size="sm" label={t.guard} checked={shown.guard} onchange={(on) => set('guard', on)} />
+          <Switch size="sm" label={ru.quick.guardSwitch} checked={shown.guard} onchange={(on) => set('guard', on)} />
         {/snippet}
       </SettingRow>
       <SettingRow label={t.allowLan} note={t.allowLanNote} error={errors.allowLan}>
@@ -405,11 +406,12 @@
       </SettingRow>
       <SettingRow label={t.homeVisual} note={t.homeVisualNote[prefs.homeVisual]} error={errors.detectPlace}>
         {#snippet children()}
-          <div class="seg2">
+          <div class="seg3">
             <Segments
               options={homeVisuals}
               value={prefs.homeVisual}
               label={t.homeVisual}
+              disabled={placeBusy}
               onchange={pickHomeVisual}
             />
           </div>
@@ -419,9 +421,16 @@
         <SettingRow label={t.place} note={placeNote} error={placeError}>
           {#snippet children()}
             <div class="place">
-              <Select items={cityItems} value={chosenCity} label={t.place} placeholder={t.placePick} onchange={pickCity} />
+              <Select items={cityItems} value={chosenCity} label={t.place} placeholder={t.placePick} disabled={placeBusy} onchange={pickCity} />
             </div>
-            <Button icon="globe" busy={placeBusy} title={t.placeDetectHint} onclick={detectPlace}>{t.placeDetect}</Button>
+          {/snippet}
+        </SettingRow>
+      {/if}
+      {#if prefs.homeVisual === 'globe' || shown.detectPlace}
+        <SettingRow label={t.placeDetect} note={t.placeDetectHint}>
+          {#snippet children()}
+            <Switch size="sm" label={t.placeDetect} checked={shown.detectPlace} disabled={placeBusy}
+              onchange={(on) => on ? detectPlace() : set('detectPlace', false)} />
           {/snippet}
         </SettingRow>
       {/if}

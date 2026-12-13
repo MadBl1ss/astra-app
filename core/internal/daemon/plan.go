@@ -380,27 +380,85 @@ func (d *Daemon) prepareXray() (engine.Launch, func(context.Context) error, erro
 	return l, ready, nil
 }
 
-// syncEngine makes a freshly started engine agree with the profile. The
-// config already says the same, but the engine's cache.db remembers the mode
-// and the server of its previous run and prefers them.
+type engineRoute struct {
+	server string
+	mode   string
+}
+
+func (d *Daemon) wantedRoute() engineRoute {
+	return engineRoute{server: d.prof.Selected, mode: confgen.ClashMode(d.prof.Mode)}
+}
+
+// Only the loop starts a write. If the choice changes during a write, its
+// completion picks up the latest profile, skipping intermediate clicks.
+// Startup goes through here too: cache.db can override the generated config.
 func (d *Daemon) syncEngine() {
 	api := d.api.Load()
-	if api == nil {
+	if api == nil || !d.live.Load() || d.st.VPN.RouteSync == "applying" {
 		return
 	}
-	mode, selected := confgen.ClashMode(d.prof.Mode), d.prof.Selected
+	want, prev := d.wantedRoute(), d.applied
+	if want == prev && d.st.VPN.RouteSync == "" {
+		return
+	}
+	d.st.VPN.RouteSync = "applying"
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if cur, _, err := api.Mode(ctx); err != nil || !strings.EqualFold(cur, mode) {
-			if err := api.SetMode(ctx, mode); err != nil {
-				d.opts.Logf("setting the mode after start: %v", err)
+		err := applyRoute(ctx, api, prev, want)
+		d.post(func() {
+			// A reply from the previous process cannot confirm a new one.
+			if !d.live.Load() || d.api.Load() != api {
+				return
 			}
-		}
-		if selected != "" {
-			if err := api.SwitchTo(ctx, confgen.SelectorTag, selected); err != nil {
-				d.opts.Logf("selecting %s after start: %v", selected, err)
+			d.st.VPN.RouteSync = ""
+			d.applied = want
+			if err != nil {
+				d.opts.Logf("applying engine route: %v", err)
+				d.applied = engineRoute{} // the engine may have applied only part of it
 			}
-		}
+			if want != d.wantedRoute() {
+				d.syncEngine()
+			} else if err != nil {
+				d.st.VPN.RouteSync = "failed"
+				d.log(proto.CatVPN, proto.LevelProblem, "Движок не подтвердил сервер и режим. Перезапусти VPN.")
+			}
+			d.touch()
+		})
 	}()
+}
+
+func applyRoute(ctx context.Context, api *clash.Client, prev, want engineRoute) error {
+	if want.mode != prev.mode {
+		cur, _, err := api.Mode(ctx)
+		if err != nil || !strings.EqualFold(cur, want.mode) {
+			if err := api.SetMode(ctx, want.mode); err != nil {
+				return err
+			}
+			// A successful PATCH alone does not mean the mode changed.
+			cur, _, err = api.Mode(ctx)
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(cur, want.mode) {
+				return fmt.Errorf("mode %q, want %q", cur, want.mode)
+			}
+			if err := api.CloseAll(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	if want.server != prev.server && want.server != "" {
+		if err := api.SwitchTo(ctx, confgen.SelectorTag, want.server); err != nil {
+			return err
+		}
+		px, err := api.Proxies(ctx)
+		if err != nil {
+			return err
+		}
+		if got := px[confgen.SelectorTag].Now; got != want.server {
+			return fmt.Errorf("selector %q, want %q", got, want.server)
+		}
+	}
+	return nil
 }

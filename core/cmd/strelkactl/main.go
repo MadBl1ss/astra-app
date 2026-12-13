@@ -257,6 +257,12 @@ func status(ctx context.Context, c *ipc.Client, hello proto.HelloResult) error {
 		}
 	}
 	fmt.Printf("Сервер:  %s (всего серверов: %d, подписок: %d)\n", server, len(st.Servers), len(st.Subs))
+	switch st.VPN.RouteSync {
+	case "applying":
+		fmt.Println("Движок применяет выбранный сервер и режим.")
+	case "failed":
+		fmt.Println("Движок не подтвердил сервер и режим. Перезапусти VPN.")
+	}
 	fmt.Printf("Диагноз: %s\n", healthLine(st.Health))
 	fmt.Printf("Замок:   %s\n", guardLine(st.Guard))
 	fmt.Printf("Место:   %s\n", placeLine(st.Place))
@@ -425,7 +431,7 @@ func watch(ctx context.Context, c *ipc.Client, args []string) error {
 }
 
 var verdictText = map[string]string{
-	proto.VerdictOK:               "защищено",
+	proto.VerdictOK:               "связь есть",
 	proto.VerdictSettling:         "подключение",
 	proto.VerdictDegraded:         "соединение нестабильно",
 	proto.VerdictServerDown:       "сервер не отвечает",

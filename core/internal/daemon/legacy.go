@@ -209,22 +209,7 @@ func (d *Daemon) adoptLegacy(ld *legacyData, failed []string) *proto.LegacyImpor
 			d.prof.Selected = order[0]
 		}
 	}
-	if d.prof.Mode != ld.mode {
-		d.prof.Mode = ld.mode
-		api, mode := d.api.Load(), confgen.ClashMode(ld.mode)
-		d.engineDo("смена режима", func(ctx context.Context) error {
-			if err := api.SetMode(ctx, mode); err != nil {
-				return err
-			}
-			return api.CloseAll(ctx)
-		})
-	}
-	if sel := d.prof.Selected; sel != "" {
-		api := d.api.Load()
-		d.engineDo("выбор сервера", func(ctx context.Context) error {
-			return api.SwitchTo(ctx, confgen.SelectorTag, sel)
-		})
-	}
+	d.prof.Mode = ld.mode
 	d.log(proto.CatSystem, proto.LevelInfo, fmt.Sprintf("Из старой Стрелки перенесено подписок: %d.", len(ld.subs)))
 	return res
 }

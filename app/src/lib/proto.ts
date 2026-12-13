@@ -43,6 +43,8 @@ export interface State {
     /** When phase became "on". */
     since: string | null;
     mode: Mode;
+    /** While present, the selected server and mode are not confirmed. */
+    routeSync?: 'applying' | 'failed';
     failReason: FailReason | null;
     failText: string | null;
   };

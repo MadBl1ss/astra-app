@@ -59,19 +59,19 @@ WhatsApp, Discord и Spotify сразу идут через VPN.
 </td>
 <td valign="top">
 
-**Плавно, без переподключений**<br>
-Сервер, режим и правила меняются на лету — VPN не перезапускается. Мигнула
-сеть — Astra отличит это от аварии и не будет тревожить зря.
+**Смена сервера на лету**<br>
+Сервер и режим меняются без перезапуска движка. Astra ждёт подтверждения
+от него, прежде чем показать успех. Открытым соединениям может понадобиться
+переподключение.
 
 </td>
 </tr>
 <tr>
 <td valign="top">
 
-**Трафик не протекает**<br>
-Весь трафик системы идёт через TUN, а замок (kill switch) в сетевом экране
-Windows не выпускает его мимо VPN, пока тот перезапускается. Упавший движок
-поднимается за секунды.
+**Kill-switch в Windows**<br>
+Пока защита активна, сетевой экран ограничивает выход в интернет при
+перезапуске движка. На главной видно, действует ли защита прямо сейчас.
 
 </td>
 <td valign="top">
@@ -94,8 +94,8 @@ Windows не выпускает его мимо VPN, пока тот перез�
   они отличаются и когда какой включать, объясняет само окно — значок «i»
   рядом с переключателем.
 - **Автосписки.** Сайты, заблокированные и замедленные в России: YouTube,
-  Instagram, X, ChatGPT, Claude, Gemini и тысячи других. Движок обновляет их
-  сам.
+  Instagram, X, ChatGPT, Claude, Gemini и тысячи других. Служба обновляет их
+  автоматически.
 - **Свои списки** «Через VPN» и «Напрямую»: программы, сайты с поддоменами,
   точные имена, слова в адресе, IP-сети. Сразу после установки в первом —
   Telegram, WhatsApp, Discord, Spotify, Roblox и другие.
@@ -109,11 +109,12 @@ Windows не выпускает его мимо VPN, пока тот перез�
 
 - **TUN.** Перехватывается весь трафик системы, а не только программы,
   которые слушаются системного прокси.
-- **Замок (kill switch)** на Windows Filtering Platform. Пока VPN должен
-  работать, в сеть выходят только движки и служба Astra; роутер, принтер
-  и другие домашние устройства остаются доступны.
-- **DNS и IPv6** идут через туннель; IPv6 можно и заблокировать, если у
-  сервера его нет.
+- **Замок (kill switch)** на Windows Filtering Platform. Переключатель
+  задаёт, включать ли защиту вместе с VPN. Если Windows не смогла применить
+  защиту, VPN может работать без неё. Astra покажет предупреждение.
+- **DNS и IPv6.** Маршрут зависит от режима и правил. Для прямых направлений
+  и адресов VPN-серверов может использоваться локальный DNS. IPv6 можно
+  заблокировать.
 - Подписки и ключи хранит служба в `C:\ProgramData\Strelka`; обычный
   пользователь эту папку не читает.
 
@@ -124,7 +125,7 @@ Windows не выпускает его мимо VPN, пока тот перез�
 - **Диагнозы**: сервер не отвечает, все серверы не отвечают, нет интернета,
   нет сети, соединение нестабильно, движок перезапускается — каждый со своим
   текстом и советом.
-- **Запасной сервер**: если выбранный перестал отвечать, Astra
+- **Запасной сервер** включается в настройках. Если выбранный перестал отвечать, Astra
   переключится на первый работающий из избранных. Порядок избранных
   задаёшь перетаскиванием.
 - **Свои уведомления** с кнопками действий. Можно оставить только проблемы
@@ -161,14 +162,15 @@ Windows не выпускает его мимо VPN, пока тот перез�
   и на экране видно, какая подписка проверяется и сколько в ней отвечает.
   Работает и при выключенном VPN.
 - Сервер меняется на лету, без перезапуска VPN.
-- Подписки обновляются сами; HWID для панелей с лимитом устройств
-  (Remnawave).
+- Подписки обновляются сами. При загрузке Astra передаёт провайдеру HWID
+  и сведения об ОС. Подробности в разделе [«Приватность»](#приватность).
 
 ### Окно
 
 - Tauri 2 и Svelte 5: лёгкое окно на системном WebView2.
-- Главная отвечает на «всё ли в порядке» с первого взгляда: развилка «через
-  VPN / напрямую» с живыми скоростями и глобус с лучом к стране сервера.
+- На главном экране видны скорости через VPN и напрямую. В настройках
+  можно выбрать глобус с лучом к стране сервера, стеклянную сферу или
+  «Горизонт» — чёрную дыру, которая реагирует на трафик.
 - Тёмная и светлая темы, значок в трее, автозапуск.
 - **Обновления сами**: о новой версии скажет значок в окне; установщик
   проверяется по подписи.
@@ -224,10 +226,25 @@ Astra не собирает телеметрию, не требует аккау
 
 | Куда | Зачем |
 | --- | --- |
-| Адрес подписки провайдера | Список серверов, остаток трафика и срок. Если панель ограничивает число устройств, вместе с запросом уходит HWID этого компьютера |
-| GitHub | Проверка новой версии Astra; свежие автосписки, их скачивает движок |
-| ip-api.com | Раз в сутки, мимо VPN: где этот компьютер, чтобы нарисовать луч на глобусе. Если выбрать город вручную в настройках, запросов нет |
-| Google, Cloudflare, Microsoft | Короткие проверки связи: отличить «нет интернета» от «сервер не отвечает» |
+| Адрес подписки, включая резервный адрес при его использовании | Список серверов, остаток трафика и срок подписки. При добавлении и обновлении передаются HWID, тип и версия ОС, а также постоянная строка модели `sing-box-tray`. Это относится и к панелям без лимита устройств |
+| GitHub | Проверка новой версии Astra и загрузка автосписков службой |
+| ip-api.com | Только если ты включил «Определять город по IP» в настройках. Сервис видит внешний IP компьютера. Запрос идёт по HTTP в обход VPN при включении и затем раз в сутки. При ошибке фоновой проверки возможны повторы каждые 10 минут |
+| Google, Cloudflare, Microsoft | Проверки связи. Ручная диагностика дополнительно проверяет доступность YouTube |
+| Cloudflare, Hetzner | Во время замера скорости Astra скачивает данные через проверяемый сервер. Hetzner используется как запасной источник |
+
+**HWID** — постоянный идентификатор профиля. Astra создаёт его случайно
+при первом использовании или сохраняет прежний при переносе из «Стрелки».
+Все подписки в профиле используют один ID. Провайдеры могут сопоставить
+запросы по нему. При добавлении отдельного сервера по ссылке запроса
+за подпиской нет.
+
+**Город на глобусе** по умолчанию определяется приблизительно по часовому
+поясу без сетевого запроса. При обновлении со старой версии запросы по IP
+выключены до нового согласия. Уже сохранённый город остаётся на экране.
+Можно выбрать город вручную или отключить автоматические запросы в настройках.
+
+**Отчёт для поддержки** сохраняется на компьютере. В нём остаются адреса
+серверов, правила и журналы. Проверь архив перед отправкой и не выкладывай его публично.
 
 ## Как устроена
 
@@ -263,8 +280,8 @@ Astra не собирает телеметрию, не требует аккау
 
 ### Почему так быстро
 
-- **Списки уже в сборке.** Перед стартом движку нечего скачивать; свежие
-  версии списков он подтянет потом, в фоне.
+- **Списки уже в сборке.** Перед стартом движку нечего скачивать.
+  Служба загружает свежие версии списков в фоне.
 - **Без перебора серверов.** VPN сразу идёт на выбранный сервер. Проверка
   всех серверов — отдельная кнопка, а на запасной переключает служба по
   диагнозу, а не по одному замеру.
@@ -394,20 +411,18 @@ and no admin prompts.
 </td>
 <td valign="top">
 
-**Smooth, no reconnects**<br>
-Server, mode and rules change on the fly — the VPN does not restart. The
-network blinked — Astra tells that from an outage and doesn't raise a
-false alarm.
+**Switch servers on the fly**<br>
+Change servers and modes without restarting the engine. Astra waits for
+the engine to confirm the change. Existing connections may need to reconnect.
 
 </td>
 </tr>
 <tr>
 <td valign="top">
 
-**Nothing leaks**<br>
-All system traffic goes through TUN, and the kill switch in the Windows
-firewall keeps it from slipping past the VPN while it restarts. A crashed
-engine is back in seconds.
+**Windows kill switch**<br>
+While active, the kill switch restricts internet access during an engine
+restart. Home shows whether protection is currently active.
 
 </td>
 <td valign="top">
@@ -430,7 +445,7 @@ ads, no telemetry.
   "Direct" list. The window itself explains the difference and when to pick
   which — the "i" next to the switch.
 - **Auto-lists** of sites blocked or throttled in Russia: YouTube, Instagram,
-  X, ChatGPT, Claude, Gemini and thousands more. The engine keeps them fresh.
+  X, ChatGPT, Claude, Gemini and thousands more. The service keeps them fresh.
 - **Your own lists**, "Through VPN" and "Direct": programs, domains with
   subdomains, exact names, keywords, IP networks. Out of the box the first
   one holds Telegram, WhatsApp, Discord, Spotify, Roblox and others.
@@ -444,11 +459,11 @@ ads, no telemetry.
 
 - **TUN**: all system traffic is captured, not only the programs that honour
   the system proxy.
-- **Kill switch** on the Windows Filtering Platform. While the VPN should be
-  up, only Astra's engines and service may reach the network; the router,
-  printers and other home devices stay reachable.
-- **DNS and IPv6** go through the tunnel; IPv6 can be blocked instead if the
-  server has none.
+- **Kill switch** on the Windows Filtering Platform. The switch controls
+  whether to request protection when connecting. If Windows cannot apply
+  it, the VPN can still run and Astra shows a warning.
+- **DNS and IPv6** follow the selected mode and rules. Direct destinations
+  and VPN server addresses may use local DNS. You can block IPv6.
 - Subscriptions and keys are kept by the service in `C:\ProgramData\Strelka`,
   which a regular user cannot read.
 
@@ -458,7 +473,7 @@ ads, no telemetry.
   without the window and before anyone signs in.
 - **Diagnoses**: server down, all servers down, no internet, no network,
   unstable connection, engine restarting — each with its own text and advice.
-- **Fallback server**: if the selected server stops answering, Astra
+- **Fallback server** is optional. Enable it in Settings. If the selected server stops answering, Astra
   switches to the first working one among your favourites. Their order is
   set by dragging.
 - **Its own notifications** with action buttons. Keep only problems or turn
@@ -494,14 +509,15 @@ ads, no telemetry.
   bottom, and the window shows which subscription is being tested and how
   many of its servers answer. Works with the VPN off too.
 - The server changes on the fly, without restarting the VPN.
-- Subscriptions update themselves; HWID for panels with a device limit
-  (Remnawave).
+- Subscriptions refresh automatically. Requests include a profile ID
+  (HWID) and OS details. See [Privacy](#privacy).
 
 ### The window
 
 - Tauri 2 and Svelte 5: a light window on the system WebView2.
-- Home answers "is everything fine" at a glance: a fork "through VPN /
-  direct" with live speeds and a globe with a beam to the server's country.
+- Home shows live speeds for VPN and direct traffic. Choose a globe with
+  a beam to the server's country, a glass orb or Horizon, a black hole
+  that responds to VPN traffic.
 - Dark and light themes, a tray icon, autostart.
 - **Updates itself**: an icon in the window tells you about a new version;
   the installer is verified by its signature.
@@ -542,10 +558,24 @@ Astra talks to:
 
 | Where | Why |
 | --- | --- |
-| Your provider's subscription URL | The server list, traffic left and term. If the panel limits devices, this computer's HWID goes with the request |
-| GitHub | Checking for a new Astra version; fresh auto-lists, downloaded by the engine |
-| ip-api.com | Once a day, outside the VPN: where this computer is, to draw the beam on the globe. Pick a city by hand in Settings and there are no requests |
-| Google, Cloudflare, Microsoft | Short connectivity probes: telling "no internet" from "server not answering" |
+| Subscription URL, including a fallback URL when used | Server list, remaining traffic and expiry. Adding or refreshing a subscription sends the HWID, OS name and version, and a fixed model string `sing-box-tray`, even without a device limit |
+| GitHub | App update checks and automatic rule list downloads by the service |
+| ip-api.com | Only if you enable IP-based city detection in Settings. The service sees your public IP via HTTP outside the VPN on activation and daily thereafter. Failed background checks may retry every 10 minutes |
+| Google, Cloudflare, Microsoft | Connectivity checks. Manual diagnostics also check YouTube |
+| Cloudflare, Hetzner | Speed tests download data through the server being measured. Hetzner is the fallback source |
+
+**HWID** is a persistent ID generated randomly on first use or retained
+when migrating from Strelka. All subscriptions in a profile share this ID,
+so providers can correlate requests. Adding an individual server link
+does not fetch a subscription.
+
+**The globe** uses your time zone by default, without a network request.
+Upgrading from an older version disables IP lookups until you opt in again.
+Your saved city stays visible. Choose a city manually or disable automatic
+lookups in Settings to stop future requests.
+
+**Support reports** are saved locally and contain server addresses, rules
+and logs. Review the archive before sharing and keep it out of public issues.
 
 ## How it works
 

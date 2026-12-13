@@ -17,12 +17,13 @@ import (
 // can tell servers apart. All of it can be overridden with a script of
 // answers, see /fake/script.
 type fakeClash struct {
-	mu      sync.Mutex
-	members []string
-	now     string
-	mode    string
-	tested  map[string]probe
-	closed  int // how many times DELETE /connections was called
+	mu        sync.Mutex
+	members   []string
+	now       string
+	mode      string
+	tested    map[string]probe
+	closed    int  // how many times DELETE /connections was called
+	switching bool // a delayed selector write is still in flight
 
 	scripts map[string][]string // per tag: answers to the next delay tests
 	asked   map[string]int      // per tag: delay tests so far
@@ -144,6 +145,19 @@ func (fc *fakeClash) register(mux *http.ServeMux, secret string) {
 			http.Error(w, "not found", http.StatusBadRequest)
 			return
 		}
+		if body.Name == "t-NL" {
+			switch os.Getenv("ASTRA_TEST_NL_SWITCH") {
+			case "delay":
+				fc.switching = true
+				fc.mu.Unlock()
+				time.Sleep(400 * time.Millisecond)
+				fc.mu.Lock()
+				fc.switching = false
+			case "ignore":
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
 		fc.now = body.Name
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -225,7 +239,7 @@ func (fc *fakeClash) register(mux *http.ServeMux, secret string) {
 	})
 	// Test control: what the engine was last told.
 	handle("GET /fake/state", func(w http.ResponseWriter, _ *http.Request) {
-		reply(w, map[string]any{"now": fc.now, "mode": fc.mode, "closed": fc.closed, "members": fc.members, "asked": fc.asked})
+		reply(w, map[string]any{"now": fc.now, "mode": fc.mode, "closed": fc.closed, "members": fc.members, "asked": fc.asked, "switching": fc.switching})
 	})
 	// Test control: /fake/script?tag=t-DE&answers=fail,fail,ok sets what the
 	// next delay tests of a server (or of "direct") answer. The last answer

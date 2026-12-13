@@ -47,7 +47,7 @@ type Input struct {
 	Hint health.Hint
 	// Switch is a live server to offer in "server down"; nil when there is none.
 	Switch *Named
-	// Moved: the daemon has already switched to this server (failover).
+	// Moved: the daemon is switching to this server (failover).
 	Moved *Named
 	// FailText words the reason of engine_failed.
 	FailText string
