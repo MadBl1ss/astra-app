@@ -294,6 +294,16 @@ const (
 	SmartDNSSplit     = "split"
 )
 
+// DNSServer selects the DoH resolver used for DNS queries routed through the
+// VPN (dns-proxy). Besides the presets below, a valid https:// DoH URL is
+// accepted.
+const (
+	DNSCloudflare = "cloudflare"
+	DNSGoogle     = "google"
+	DNSQuad9      = "quad9"
+	DNSAdGuard    = "adguard"
+)
+
 type Settings struct {
 	Notify string `json:"notify"`
 	// SubWarnings and ServerWarnings turn whole kinds of warnings off: no
@@ -306,6 +316,7 @@ type Settings struct {
 	AllowLAN        bool   `json:"allowLan"`
 	IPv6            string `json:"ipv6"`
 	SmartDNS        string `json:"smartDns"`
+	DNSServer       string `json:"dnsServer"`
 	Failover        bool   `json:"failover"`
 	AutoUpdateSubs  string `json:"autoUpdateSubs"`
 	LocalProxyPort  int    `json:"localProxyPort"`
@@ -333,6 +344,7 @@ func DefaultSettings() Settings {
 		AllowLAN:        true,
 		IPv6:            IPv6Tunnel,
 		SmartDNS:        SmartDNSSplit,
+		DNSServer:       DNSCloudflare,
 		Failover:        false,
 		AutoUpdateSubs:  "12h",
 		LocalProxyPort:  0,

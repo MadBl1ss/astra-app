@@ -323,6 +323,10 @@ export const ru = {
     moved: (name: string, place: number) => `${name}: ${place}-й в избранном`,
     measure: (name: string) => `Замерить скорость: ${name}`,
     measuring: 'замеряю скорость',
+    clipboardSub: 'В буфере обмена ссылка подписки',
+    clipboardServer: 'В буфере обмена ссылка сервера',
+    clipboardOpen: 'Добавить…',
+    clipboardDismiss: 'Скрыть подсказку',
   },
 
   rating: {
@@ -429,6 +433,9 @@ export const ru = {
     busySub: 'Скачиваю подписку. Это может занять до полуминуты.',
     cancel: 'Отмена',
     empty: 'Вставь ссылку.',
+    paste: 'Вставить из буфера',
+    clipboardEmpty: 'В буфере обмена нет текста.',
+    deepLinkNote: 'Открыто по ссылке astra:// — проверь адрес и нажми «Добавить».',
   },
 
   renameDialog: {
@@ -535,7 +542,7 @@ export const ru = {
 
   processes: {
     title: 'Запущенные программы',
-    search: 'Найти программу',
+    search: 'Найти по окну, программе или пути',
     loading: 'Загружаю список программ…',
     empty: 'Программ с окнами не нашлось',
     nothing: 'Ничего не нашлось',
@@ -625,6 +632,29 @@ export const ru = {
     smartDnsProtected: 'Защищённый',
     smartDnsProtectedInfo:
       'Почти все запросы идут через VPN, чтобы провайдер не мог их прочитать или подменить ответ. Адреса домашних устройств, VPN-серверов и сайтов из списка «Напрямую» ищутся локально. При сбое VPN-сервера могут перестать открываться и прямые сайты.',
+    dnsServer: 'Защищённый DNS-сервер',
+    dnsPresets: {
+      cloudflare: 'Cloudflare',
+      google: 'Google',
+      quad9: 'Quad9',
+      adguard: 'AdGuard',
+      custom: 'Свой DoH',
+    },
+    dnsPresetNote: {
+      cloudflare: 'Cloudflare (1.1.1.1) — быстрый DNS по умолчанию, работает поверх VPN. Смена перезапускает VPN.',
+      google: 'Google (8.8.8.8 / dns.google) — работает поверх VPN. Смена перезапускает VPN.',
+      quad9: 'Quad9 (9.9.9.9 / dns.quad9.net) — фильтрует вредоносные сайты, работает поверх VPN. Смена перезапускает VPN.',
+      adguard: 'AdGuard (dns.adguard-dns.com) — блокирует рекламу и трекеры, работает поверх VPN. Смена перезапускает VPN.',
+      custom: 'Свой DNS поверх HTTPS (DoH), например NextDNS или личный сервер. Работает поверх VPN. Смена перезапускает VPN.',
+    },
+    dnsCustomLabel: 'Адрес DoH-сервера',
+    dnsCustomPlaceholder: 'https://dns.example.com/dns-query',
+    dnsCustomSave: 'Применить',
+    dnsCustomErrors: {
+      empty: 'Введи адрес DoH-сервера, начинающийся с https://.',
+      scheme: 'Адрес должен начинаться с https://.',
+      invalid: 'Неверный адрес DoH. Пример: https://dns.example.com/dns-query',
+    },
     wsl: 'WSL через VPN',
     wslNote:
       'Весь трафик из WSL (Ubuntu и других дистрибутивов) идёт через VPN и в режиме «Смарт», кроме локальной сети и списка «Напрямую». Смена перезапускает VPN.',
@@ -762,6 +792,8 @@ export const ru = {
       n > 0 ? `Подключить (${n} ${plural(n, ['браузер', 'браузера', 'браузеров'])})` : 'Подключить VPN',
     browsersDone: 'Готово',
     browsersSaving: 'Сохраняю выбор…',
+    paste: 'Вставить',
+    clipboardUse: 'Подставить',
   },
 
   protectedDnsDialog: {
@@ -938,7 +970,7 @@ export const mock = {
   updateVersion: '0.2.0',
   updateDate: '2026-11-20T09:00:00Z',
   updateNotes:
-    'Перенос со старой Стрелки: можно выбрать папку, если их несколько, и выключить старую одной кнопкой.\nОбновления приходят сами: значок над «Настройками».\nСлужба быстрее поднимает VPN после сна.',
+    '- В режиме «Смарт» по умолчанию используется «Раздельный» DNS, чтобы обычные\n  сайты без VPN продолжали открываться даже при сбое VPN-сервера. Программы\n  из списка «Через VPN» (включая выбранные браузеры) ищут адреса через VPN.\n- «Защищённый» DNS остался в «Настройках» → «Сеть» с предупреждением перед\n  использованием.\n- Обновления теперь перепроверяют последнюю версию при открытии окна и перед\n  установкой.',
   legacyNotHere: 'В этой папке нет старой Стрелки: не нашлись ни subscription.txt, ни config.json.',
   legacyImported: (n: number) => `Из старой Стрелки перенесено подписок: ${n}.`,
 
@@ -1003,6 +1035,7 @@ export const mock = {
   reorderBad: 'В списке есть сервер, которого нет в избранном.',
   badPort: 'Настройка «localProxyPort»: такое значение не подходит.',
   badSmartDns: 'Выбери «Раздельный» или «Защищённый» DNS.',
+  badDnsServer: 'Укажи готовый DNS-сервер или адрес DoH, начинающийся с https://.',
   nameEmpty: 'Название не может быть пустым.',
   reportMade: (file: string) => `Собран отчёт для поддержки: ${file}.`,
   placeDetected: 'Место на глобусе определено по IP.',

@@ -553,6 +553,67 @@ func TestSmartDNSSwitchRebuildsConfigAndPersists(t *testing.T) {
 	}
 }
 
+func TestDNSServerDefaultsOnInstallAndUpgrade(t *testing.T) {
+	for _, tc := range []struct{ name, settings, want string }{
+		{"fresh", "", proto.DNSCloudflare},
+		{"upgrade", `{"routeWsl":false}`, proto.DNSCloudflare},
+		{"unknown", `{"dnsServer":"unknown"}`, proto.DNSCloudflare},
+		{"saved_adguard", `{"dnsServer":"adguard"}`, proto.DNSAdGuard},
+		{"saved_custom", `{"dnsServer":"https://dns.nextdns.io/a1b2c3"}`, "https://dns.nextdns.io/a1b2c3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := emptyData(t)
+			if tc.settings != "" {
+				if err := os.WriteFile(paths.SettingsFile(), []byte(tc.settings), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := startRig(t, paths, "ok")
+			if got := r.last.Settings.DNSServer; got != tc.want {
+				t.Fatalf("dnsServer=%q, ожидалось %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDNSServerSwitchRebuildsConfigAndPersists(t *testing.T) {
+	paths := newData(t)
+	r := startRig(t, paths, "ok")
+	r.call(proto.MethodVPNStart, nil, nil)
+	r.waitPhase(proto.PhaseOn)
+
+	for _, tc := range []struct{ setting, host, port, path, resolver string }{
+		{proto.DNSAdGuard, "dns.adguard-dns.com", "", "", "dns-direct"},
+		{"https://doh.example.com:8443/custom", "doh.example.com", "8443", "/custom", "dns-direct"},
+		{proto.DNSGoogle, "8.8.8.8", "", "", ""},
+	} {
+		patch := map[string]any{"patch": map[string]string{"dnsServer": tc.setting}}
+		r.call(proto.MethodSettingsSet, patch, nil)
+		r.waitPhase(proto.PhaseStarting)
+		r.waitPhase(proto.PhaseOn)
+		cfg, err := os.ReadFile(paths.RunConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := testjson.Find(cfg, "dns.servers", "tag", "dns-proxy")
+		if r.last.Settings.DNSServer != tc.setting ||
+			testjson.Get(srv, "server") != tc.host ||
+			testjson.Get(srv, "server_port") != tc.port ||
+			testjson.Get(srv, "path") != tc.path ||
+			testjson.Get(srv, "domain_resolver") != tc.resolver {
+			t.Fatalf("dnsServer=%s: %s", tc.setting, srv)
+		}
+		r.shutdown()
+		r = startRig(t, paths, "ok")
+		if got := r.last.Settings.DNSServer; got != tc.setting {
+			t.Fatalf("после перезапуска dnsServer=%q, ожидалось %q", got, tc.setting)
+		}
+		if r.last.VPN.Phase != proto.PhaseOn {
+			r.waitPhase(proto.PhaseOn)
+		}
+	}
+}
+
 func TestSettingsArePersistedAndRebuildTheConfig(t *testing.T) {
 	paths := newData(t)
 	r := startRig(t, paths, "ok")

@@ -37,6 +37,10 @@ func TestUnwrapFindsTheSubscription(t *testing.T) {
 			subAddr, "Мой VPN"},
 
 		// Each app's own form.
+		{"astra add query", "astra://add?url=" + enc(subAddr) + "&name=Мой", subAddr, "Мой"},
+		{"astra import query", "astra://import?url=" + enc(subAddr), subAddr, ""},
+		{"astra add path", "astra://add/" + subAddr, subAddr, ""},
+		{"astra direct sub", "astra://" + subAddr, subAddr, ""},
 		{"happ", "happ://add/" + subAddr, subAddr, ""},
 		{"happ in capitals", "HAPP://ADD/" + subAddr, subAddr, ""},
 		{"happ, encoded address", "happ://add/" + enc(subAddr), subAddr, ""},
@@ -164,6 +168,10 @@ func TestUnwrapServerPeelsAppWrappers(t *testing.T) {
 		srv,
 		"\uFEFF\u200B " + srv + " ",
 		"happ://add/" + srv,
+		"astra://add/" + srv,
+		"astra://add?url=" + enc(srv),
+		"astra://import?url=" + enc(srv),
+		"astra://" + srv,
 		"incy://add/" + srv,
 		"v2raytun://import/" + url.PathEscape(srv),
 		"incy://import/" + b64(srv),

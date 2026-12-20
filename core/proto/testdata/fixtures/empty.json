@@ -50,6 +50,7 @@
     "allowLan": true,
     "ipv6": "tunnel",
     "smartDns": "split",
+    "dnsServer": "cloudflare",
     "failover": false,
     "autoUpdateSubs": "12h",
     "localProxyPort": 0,

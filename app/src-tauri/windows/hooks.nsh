@@ -28,6 +28,7 @@
 !define OLD_MANUPRODUCTKEY "Software\Strelka\Strelka"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define APPROVED_KEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+!define PROTOCOL_KEY "Software\Classes\astra"
 
 Var FoldedStrelka
 Var OldAutostart
@@ -114,6 +115,27 @@ Var OldDesktop
   ${EndIf}
 !macroend
 
+; Registers the astra:// URL scheme for all users (perMachine install).
+!macro ASTRA_REGISTER_PROTOCOL
+  WriteRegStr HKLM "${PROTOCOL_KEY}" "" "URL:Astra"
+  WriteRegStr HKLM "${PROTOCOL_KEY}" "URL Protocol" ""
+  WriteRegStr HKLM "${PROTOCOL_KEY}\DefaultIcon" "" '"$INSTDIR\${MAINBINARYNAME}.exe",0'
+  WriteRegStr HKLM "${PROTOCOL_KEY}\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+!macroend
+
+; Removes the astra:// registration on a real uninstall only if the handler
+; still points to this installation's executable.
+!macro ASTRA_UNREGISTER_PROTOCOL
+  ${If} $UpdateMode <> 1
+    ReadRegStr $R0 HKLM "${PROTOCOL_KEY}\shell\open\command" ""
+    ${If} $R0 == '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+      DeleteRegKey HKLM "${PROTOCOL_KEY}"
+      System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro STRELKA_ANSI_OUTPUT
   !insertmacro ASTRA_FOLD_IN_STRELKA
@@ -148,6 +170,7 @@ Var OldDesktop
     MessageBox MB_ICONEXCLAMATION "Служба Astra установлена, но не запустилась (код $0). Причина — в %ProgramData%\Strelka\logs\strelkad.log." /SD IDOK
   ${EndIf}
   !insertmacro ASTRA_RESTORE_STRELKA_ENTRIES
+  !insertmacro ASTRA_REGISTER_PROTOCOL
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
@@ -185,6 +208,7 @@ Var OldDesktop
   ${If} $UpdateMode <> 1
     DeleteRegValue HKLM "${RUN_KEY}" "${PRODUCTNAME}"
   ${EndIf}
+  !insertmacro ASTRA_UNREGISTER_PROTOCOL
 
   ; The template's "delete app data" box covers the window's folders; the
   ; service's data - subscriptions, keys, rules - lives in ProgramData. Kept

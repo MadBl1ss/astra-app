@@ -5,6 +5,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
+import { importFlow } from '../deeplink.svelte';
 import { ru } from '../i18n/ru';
 import { daemon } from '../store.svelte';
 import { theme } from '../theme.svelte';
@@ -129,15 +130,30 @@ async function watchWindow(): Promise<void> {
   await listen<boolean>('window://shown', (event) => {
     win.shown = event.payload;
     updates.visible(event.payload);
+    if (event.payload) void importFlow.scanClipboard();
   });
   // Started with --hidden, the page loads into a window nobody sees.
   const { getCurrentWindow } = await import('@tauri-apps/api/window');
   const current = getCurrentWindow();
   await current.onFocusChanged(({ payload: focused }) => {
-    if (focused) updates.focus();
+    if (focused) {
+      updates.focus();
+      void importFlow.scanClipboard();
+    }
   });
   win.shown = await current.isVisible();
   updates.visible(win.shown);
+  if (win.shown) void importFlow.scanClipboard();
+}
+
+async function watchDeepLinks(): Promise<void> {
+  await listen<string>('deeplink://open', ({ payload }) => {
+    importFlow.openDeepLink(payload);
+  });
+  const queued = await invoke<string[]>('deeplink_take').catch(() => []);
+  for (const url of queued) {
+    importFlow.openDeepLink(url);
+  }
 }
 
 /**
@@ -221,6 +237,7 @@ export function start(): void {
     watchVpnRecovery();
   });
   void watchWindow();
+  void watchDeepLinks();
   void listen('tray://toggle', () => {
     if (daemon.ready) void daemon.toggleVpn();
   });

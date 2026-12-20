@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { linkKind, unwrapServerLink } from './sublink.ts';
+import { detectClipboardLink, linkFingerprint, linkKind, parseAstraDeepLink, unwrapServerLink } from './sublink.ts';
 import { unwrapSubLink } from './transport/mocklinks.ts';
 
 const SUB = 'https://panel.example.com/sub/abc123';
@@ -74,6 +74,10 @@ test('the mock unwraps what the daemon unwraps', () => {
     ['v2rayng://install-sub/?url=' + enc(SUB + '#Мой'), SUB, 'Мой'],
     ['sub://' + b64(SUB) + '#Мой', SUB, 'Мой'],
     ['https://panel.example.com/r?link=' + enc('hiddify://import/happ://add/sub://' + b64(SUB)), SUB, ''],
+    ['astra://add?url=' + enc(SUB) + '&name=Мой', SUB, 'Мой'],
+    ['astra://import?url=' + enc(SUB), SUB, ''],
+    ['astra://add/' + SUB, SUB, ''],
+    ['astra://' + SUB, SUB, ''],
   ];
   for (const [input, url, name] of cases) {
     assert.deepEqual(unwrapSubLink(input), { ok: true, url, name }, input);
@@ -97,4 +101,117 @@ test('the mock refuses what the daemon refuses', () => {
   const fiveDeep =
     'https://a.example.com/r?link=' + enc('clash://install-config?url=' + enc('hiddify://import/happ://add/sub://' + b64(SUB)));
   assert.deepEqual(unwrapSubLink(fiveDeep), { ok: false, why: 'noSub' });
+});
+
+test('parseAstraDeepLink handles query, path, direct and encoded forms', () => {
+  const srv = 'vless://11111111-1111-4111-8111-111111111111@de.example.com:443?security=tls#Germany';
+  const subQuery = 'https://panel.example.com/sub?token=a&b=c';
+
+  assert.deepEqual(parseAstraDeepLink('astra://add?url=' + enc(subQuery) + '&name=My%20VPN'), {
+    url: subQuery,
+    name: 'My VPN',
+    kind: 'sub',
+  });
+  assert.deepEqual(parseAstraDeepLink('astra://import?url=' + enc(SUB)), {
+    url: SUB,
+    name: '',
+    kind: 'sub',
+  });
+  assert.deepEqual(parseAstraDeepLink('astra://add/' + SUB), {
+    url: SUB,
+    name: '',
+    kind: 'sub',
+  });
+  assert.deepEqual(parseAstraDeepLink('astra://add/' + SUB + '#%D0%9C%D0%BE%D0%B9%20VPN'), {
+    url: SUB,
+    name: 'Мой VPN',
+    kind: 'sub',
+  });
+  assert.deepEqual(parseAstraDeepLink('astra://add/' + enc(SUB)), {
+    url: SUB,
+    name: '',
+    kind: 'sub',
+  });
+  assert.deepEqual(parseAstraDeepLink('astra://' + SUB), {
+    url: SUB,
+    name: '',
+    kind: 'sub',
+  });
+  assert.deepEqual(parseAstraDeepLink('astra://add/' + srv), {
+    url: srv,
+    name: '',
+    kind: 'server',
+  });
+  assert.deepEqual(parseAstraDeepLink('astra://add?url=' + enc(srv)), {
+    url: srv,
+    name: '',
+    kind: 'server',
+  });
+  assert.deepEqual(parseAstraDeepLink('astra://' + srv), {
+    url: srv,
+    name: '',
+    kind: 'server',
+  });
+  assert.deepEqual(parseAstraDeepLink('astra://add?url=' + enc('happ://add/' + SUB)), {
+    url: 'happ://add/' + SUB,
+    name: '',
+    kind: 'sub',
+  });
+  assert.deepEqual(parseAstraDeepLink('ASTRA://add/' + b64(SUB)), {
+    url: SUB,
+    name: '',
+    kind: 'sub',
+  });
+
+  // Control/empty or unsafe schemes are ignored.
+  assert.equal(parseAstraDeepLink('astra://'), null);
+  assert.equal(parseAstraDeepLink('astra://open'), null);
+  assert.equal(parseAstraDeepLink('astra://add?url=javascript%3Aalert(1)'), null);
+  assert.equal(parseAstraDeepLink('astra://add?url=file%3A%2F%2F%2FC%3A%2FWindows%2Fwin.ini'), null);
+  assert.equal(parseAstraDeepLink('https://example.com'), null);
+});
+
+test('detectClipboardLink recognizes valid VPN links and ignores noisy web URLs', () => {
+  const srv = 'vless://id@de.example.com:443?security=tls#DE';
+
+  const gotSub = detectClipboardLink(SUB);
+  assert.ok(gotSub);
+  assert.equal(gotSub.kind, 'sub');
+  assert.equal(gotSub.url, SUB);
+  assert.equal(gotSub.preview, 'panel.example.com');
+  assert.equal(gotSub.key, linkFingerprint(SUB));
+
+  const gotHapp = detectClipboardLink('happ://add/' + SUB);
+  assert.ok(gotHapp);
+  assert.equal(gotHapp.kind, 'sub');
+  assert.equal(gotHapp.preview, 'panel.example.com');
+
+  const gotTun = detectClipboardLink('v2raytun://import/' + SUB);
+  assert.ok(gotTun);
+  assert.equal(gotTun.kind, 'sub');
+
+  const gotHiddify = detectClipboardLink('hiddify://import/' + SUB);
+  assert.ok(gotHiddify);
+  assert.equal(gotHiddify.kind, 'sub');
+
+  const gotAstra = detectClipboardLink('astra://add?url=' + enc(SUB) + '&name=Work');
+  assert.ok(gotAstra);
+  assert.equal(gotAstra.url, SUB);
+  assert.equal(gotAstra.name, 'Work');
+  assert.equal(gotAstra.kind, 'sub');
+
+  const gotServer = detectClipboardLink(srv);
+  assert.ok(gotServer);
+  assert.equal(gotServer.kind, 'server');
+  assert.equal(gotServer.preview, 'vless · de.example.com');
+
+  // Ordinary websites, homepages, files, and plain text do not trigger hints.
+  assert.equal(detectClipboardLink('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), null);
+  assert.equal(detectClipboardLink('https://github.com/MadBl1ss/astra-app'), null);
+  assert.equal(detectClipboardLink('https://panel.example.com/'), null);
+  assert.equal(detectClipboardLink('https://cdn.example.com/photo.png'), null);
+  assert.equal(detectClipboardLink('http://127.0.0.1:1420/?mock=ok'), null);
+  assert.equal(detectClipboardLink('happ://routing/onadd/' + b64('{}')), null);
+  assert.equal(detectClipboardLink('просто текст'), null);
+  assert.equal(detectClipboardLink(SUB + '\n' + SUB), null);
 });

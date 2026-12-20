@@ -444,6 +444,9 @@ func cleanSettings(s proto.Settings) proto.Settings {
 	if s.SmartDNS != proto.SmartDNSProtected && s.SmartDNS != proto.SmartDNSSplit {
 		s.SmartDNS = def.SmartDNS
 	}
+	if _, ok := proto.ParseDNSServer(s.DNSServer); !ok {
+		s.DNSServer = def.DNSServer
+	}
 	if _, ok := autoUpdateEvery(s.AutoUpdateSubs); !ok {
 		s.AutoUpdateSubs = def.AutoUpdateSubs
 	}
@@ -505,6 +508,10 @@ func (d *Daemon) settingsSet(c rpcCall) (any, *proto.Error) {
 			var mode string
 			err = json.Unmarshal(raw, &mode)
 			next.SmartDNS = mode
+		case "dnsServer":
+			var srv string
+			err = json.Unmarshal(raw, &srv)
+			next.DNSServer = srv
 		case "failover":
 			err = json.Unmarshal(raw, &next.Failover)
 		case "autoUpdateSubs":
@@ -528,7 +535,10 @@ func (d *Daemon) settingsSet(c rpcCall) (any, *proto.Error) {
 	}
 	// A value cleanSettings would have to replace is a value to refuse.
 	if cleaned := cleanSettings(next); cleaned != next {
-		for _, key := range []string{"notify", "ipv6", "smartDns", "autoUpdateSubs", "localProxyPort"} {
+		if _, sent := patch["dnsServer"]; sent && cleaned.DNSServer != next.DNSServer {
+			return nil, proto.Errorf(proto.CodeInvalidParams, "Укажи готовый DNS-сервер или адрес DoH, начинающийся с https://.")
+		}
+		for _, key := range []string{"notify", "ipv6", "smartDns", "dnsServer", "autoUpdateSubs", "localProxyPort"} {
 			if _, sent := patch[key]; sent {
 				return nil, bad(key)
 			}
@@ -555,6 +565,7 @@ func (d *Daemon) settingsSet(c rpcCall) (any, *proto.Error) {
 	}
 	// These are baked into the engine's config.
 	if next.IPv6 != prev.IPv6 || next.SmartDNS != prev.SmartDNS ||
+		next.DNSServer != prev.DNSServer ||
 		next.LocalProxyPort != prev.LocalProxyPort || next.RouteWSL != prev.RouteWSL {
 		d.acted()
 		d.applyPlanChange("изменились настройки сети")

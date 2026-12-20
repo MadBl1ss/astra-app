@@ -42,6 +42,7 @@ import {
   seedLongJournal,
   seedRules,
 } from './mockworld';
+import { validDnsServer } from '../dns';
 import { unwrapServerLink } from '../sublink';
 import { unwrapSubLink } from './mocklinks';
 import { LinkError, Listeners, RpcError, type LinkStatus, type Transport, type Unsubscribe } from './types';
@@ -1045,6 +1046,9 @@ export class MockTransport implements Transport {
     if (patch.smartDns !== undefined && patch.smartDns !== 'protected' && patch.smartDns !== 'split') {
       throw new RpcError(ErrorCode.invalidParams, text.badSmartDns);
     }
+    if (patch.dnsServer !== undefined && (typeof patch.dnsServer !== 'string' || !validDnsServer(patch.dnsServer))) {
+      throw new RpcError(ErrorCode.invalidParams, text.badDnsServer);
+    }
     const before = s.settings;
     s.settings = { ...s.settings, ...patch };
     s.guard.enabled = s.settings.guard;
@@ -1065,6 +1069,7 @@ export class MockTransport implements Transport {
     const rebuild =
       before.ipv6 !== s.settings.ipv6 ||
       before.smartDns !== s.settings.smartDns ||
+      before.dnsServer !== s.settings.dnsServer ||
       before.localProxyPort !== s.settings.localProxyPort ||
       before.routeWsl !== s.settings.routeWsl;
     if (rebuild && s.vpn.phase === 'on') this.#start();

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './lib/components/Icon.svelte';
+  import { importFlow } from './lib/deeplink.svelte';
   import { ru } from './lib/i18n/ru';
   import { prefs } from './lib/prefs.svelte';
   import FirstRun from './lib/screens/FirstRun.svelte';
@@ -34,6 +35,14 @@
       if (prefs.homeVisual !== 'globe' && s.settings.detectPlace) {
         void daemon.call('settings.set', { patch: { detectPlace: false } }).catch(() => {});
       }
+    }
+  });
+
+  // Incoming astra:// links open AddDialog on the Servers screen (or pre-fill
+  // FirstRun when the profile is still empty).
+  $effect(() => {
+    if (daemon.state && firstRun === false && importFlow.pending) {
+      section = 'servers';
     }
   });
 

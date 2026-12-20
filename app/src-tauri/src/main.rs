@@ -9,11 +9,15 @@
 //! needs no change here.
 
 mod bridge;
+mod clipboard;
+mod deeplink;
 mod legacy;
+mod procs;
 mod toasts;
 mod tray;
 mod update;
 
+use std::sync::Arc;
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
@@ -21,13 +25,18 @@ use tauri_plugin_autostart::MacosLauncher;
 const HIDDEN_FLAG: &str = "--hidden";
 
 fn main() {
-    let hidden = std::env::args().any(|arg| arg == HIDDEN_FLAG);
+    let argv: Vec<String> = std::env::args().collect();
+    let initial_deeplink = deeplink::extract_from_argv(&argv);
+    let hidden = argv.iter().skip(1).any(|arg| arg == HIDDEN_FLAG) && initial_deeplink.is_none();
 
     tauri::Builder::default()
         // Must be the first plugin: a second copy hands over and exits
         // before anything else of it starts.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             tray::show_window(app);
+            if let Some(url) = deeplink::extract_from_argv(&args) {
+                app.state::<deeplink::Pending>().deliver(app, url);
+            }
         }))
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
@@ -52,6 +61,9 @@ fn main() {
             bridge::daemon_send,
             bridge::daemon_status,
             bridge::daemon_retry,
+            clipboard::clipboard_read,
+            deeplink::deeplink_take,
+            procs::procs_enrich,
             tray::tray_set,
             tray::main_show,
             toasts::toasts_native,
@@ -66,6 +78,8 @@ fn main() {
         .setup(move |app| {
             tray::build(app.handle())?;
             app.manage(bridge::start(app.handle().clone()));
+            app.manage(deeplink::Pending::new(initial_deeplink));
+            app.manage(Arc::new(procs::Cache::default()));
             app.manage(update::Pending::default());
             // Made here rather than in tauri.conf.json, where a failure
             // could not be caught: without it toasts go to the system.

@@ -9,7 +9,9 @@ import {
   UpdateController,
   defaultEnv,
   explain,
+  parseReleaseNotes,
   type LastCheck,
+  type NoteLine,
   type UpdateInfo,
   type UpdatePhase,
   type UpdateSnapshot,
@@ -17,7 +19,7 @@ import {
 } from './update';
 import { app } from './version';
 
-export { explain, type LastCheck, type UpdateInfo, type UpdatePhase, type UpdateSource };
+export { explain, parseReleaseNotes, type LastCheck, type NoteLine, type UpdateInfo, type UpdatePhase, type UpdateSource };
 
 class Updates {
   /** The newer version on offer; null when there is none or nobody asked yet. */
