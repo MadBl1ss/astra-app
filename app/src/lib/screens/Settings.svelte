@@ -3,6 +3,7 @@
   import { version as APP_VERSION } from '../../../package.json';
   import Button from '../components/Button.svelte';
   import Field from '../components/Field.svelte';
+  import HomeVisualPicker from '../components/HomeVisualPicker.svelte';
   import Segments from '../components/Segments.svelte';
   import Select, { type SelectItem } from '../components/Select.svelte';
   import SettingRow from '../components/SettingRow.svelte';
@@ -100,12 +101,6 @@
     { value: 'off', label: t.tagsOff },
     { value: 'mono', label: t.tagsMono },
     { value: 'color', label: t.tagsColor },
-  ];
-
-  const homeVisuals: readonly { value: HomeVisual; label: string }[] = [
-    { value: 'globe', label: t.homeVisualGlobe },
-    { value: 'orb', label: t.homeVisualOrb },
-    { value: 'horizon', label: t.homeVisualHorizon },
   ];
 
   function pickHomeVisual(visual: HomeVisual): void {
@@ -404,19 +399,7 @@
           </div>
         {/snippet}
       </SettingRow>
-      <SettingRow label={t.homeVisual} note={t.homeVisualNote[prefs.homeVisual]} error={errors.detectPlace}>
-        {#snippet children()}
-          <div class="seg3">
-            <Segments
-              options={homeVisuals}
-              value={prefs.homeVisual}
-              label={t.homeVisual}
-              disabled={placeBusy}
-              onchange={pickHomeVisual}
-            />
-          </div>
-        {/snippet}
-      </SettingRow>
+      <HomeVisualPicker value={prefs.homeVisual} disabled={placeBusy} error={errors.detectPlace} onchange={pickHomeVisual} />
       {#if prefs.homeVisual === 'globe'}
         <SettingRow label={t.place} note={placeNote} error={placeError}>
           {#snippet children()}

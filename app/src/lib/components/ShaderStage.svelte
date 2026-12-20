@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hex, type Rgb } from '../home/colors';
   import { HORIZON_FRAGMENT_SRC } from '../home/horizon';
   import { ORB_FRAGMENT_SRC, VERTEX_SRC } from '../home/shaders';
   import type { HomeVisual } from '../prefs.svelte';
@@ -11,6 +12,8 @@
     beam,
     rate,
     active,
+    still = false,
+    initialPhase = 2.1,
   }: {
     visual: Exclude<HomeVisual, 'globe'>;
     tone: Tone;
@@ -19,9 +22,10 @@
     rate: number | null;
     /** False while nobody looks at the window: the GPU loop stops. */
     active: boolean;
+    /** Render a preview frame without a running loop. */
+    still?: boolean;
+    initialPhase?: number;
   } = $props();
-
-  type Rgb = [number, number, number];
 
   interface Palette {
     a: Rgb;
@@ -34,7 +38,7 @@
   interface CompiledProgram {
     program: WebGLProgram;
     uRes: WebGLUniformLocation | null;
-    uView: WebGLUniformLocation | null;
+    uHover: WebGLUniformLocation | null;
     uTime: WebGLUniformLocation | null;
     uRealTime: WebGLUniformLocation | null;
     uColA: WebGLUniformLocation | null;
@@ -74,11 +78,9 @@
     return () => sizes.disconnect();
   });
 
-  function hex(value: string, fallback: Rgb): Rgb {
-    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(value.trim());
-    return m
-      ? [parseInt(m[1]!, 16) / 255, parseInt(m[2]!, 16) / 255, parseInt(m[3]!, 16) / 255]
-      : fallback;
+  function normalized(value: string, fallback: Rgb): Rgb {
+    const [r, g, b] = hex(value, fallback);
+    return [r / 255, g / 255, b / 255];
   }
 
   let known: { key: string; colors: Palette } | null = null;
@@ -88,12 +90,12 @@
     const key = `${family}:${themeRev}`;
     if (known?.key === key) return known.colors;
     const css = getComputedStyle(el);
-    const grey: Rgb = [0.5, 0.5, 0.5];
+    const grey: Rgb = [128, 128, 128];
     const colors: Palette = {
-      a: hex(css.getPropertyValue(`--globe-${family}-a`), grey),
-      b: hex(css.getPropertyValue(`--globe-${family}-b`), grey),
-      spark: hex(css.getPropertyValue('--globe-spark'), [1, 1, 1]),
-      bed: hex(css.getPropertyValue('--sky'), [0.02, 0.03, 0.04]),
+      a: normalized(css.getPropertyValue(`--globe-${family}-a`), grey),
+      b: normalized(css.getPropertyValue(`--globe-${family}-b`), grey),
+      spark: normalized(css.getPropertyValue('--globe-spark'), [255, 255, 255]),
+      bed: normalized(css.getPropertyValue('--sky'), [5, 7, 10]),
       light: document.documentElement.dataset.theme === 'light' ? 1 : 0,
     };
     known = { key, colors };
@@ -149,7 +151,7 @@
     return {
       program,
       uRes: ctx.getUniformLocation(program, 'uRes'),
-      uView: ctx.getUniformLocation(program, 'uView'),
+      uHover: ctx.getUniformLocation(program, 'uHover'),
       uTime: ctx.getUniformLocation(program, 'uTime'),
       uRealTime: ctx.getUniformLocation(program, 'uRealTime'),
       uColA: ctx.getUniformLocation(program, 'uColA'),
@@ -174,8 +176,7 @@
       antialias: false,
       depth: false,
       stencil: false,
-      // Required because our loop intentionally paces frames to ~32 fps and
-      // pauses when hidden or in reduced-motion mode.
+      // We skip frames between interactions and pause when hidden or in reduced-motion mode.
       preserveDrawingBuffer: true,
       powerPreference: 'low-power',
     });
@@ -202,7 +203,7 @@
 
   // Smoothly eased visual parameters; plain variables keep the loop off Svelte reactivity.
   let last = 0;
-  let phase = 2.1;
+  let phase = 0;
   let realClock = 2.1;
   let ca: Rgb | null = null;
   let cb: Rgb | null = null;
@@ -214,23 +215,57 @@
   let degraded = 0;
   let seeded = false;
 
-  // Only tilt the disc. The centre and power button stay fixed.
   let aimX = 0;
   let aimY = 0;
-  let viewX = 0;
-  let viewY = 0;
+  let strength = 0;
+  let hoverX = 0;
+  let hoverY = 0;
+  let glow = 0;
+  let motionHeat = 0;
 
   function aim(event: PointerEvent): void {
-    if (visual !== 'horizon' || calm || !box.w || !box.h) return;
-    aimX = (2 * event.offsetX) / box.w - 1;
-    aimY = 1 - (2 * event.offsetY) / box.h;
+    if (visual !== 'horizon' || !active || calm || event.pointerType === 'touch' || !box.w || !box.h) return;
+    // Fade before the canvas boundary, especially in the transparent corners.
+    const dx = event.offsetX - box.w / 2;
+    const dy = box.h / 2 - event.offsetY;
+    const radius = 2 * Math.hypot(dx / box.w, dy / box.h);
+    strength = Math.min(1, Math.max(0, (0.97 - radius) / 0.29));
+    if (!strength) return;
+    // Both axes use the shadow radius, one sixth of the canvas width.
+    aimX = (6 * dx) / box.w;
+    aimY = (6 * dy) / box.w;
+    if (glow < 0.01) {
+      hoverX = aimX;
+      hoverY = aimY;
+    }
   }
 
-  function resetView(): void {
-    aimX = aimY = 0;
+  function release(): void {
+    strength = 0;
   }
 
   const ease = (from: number, to: number, k: number) => from + (to - from) * k;
+
+  function updateHover(dt: number): void {
+    if (strength === 0 && glow === 0) return;
+    // Position lag gives a bounded estimate of motion independent of event rate.
+    let lag = 0;
+    if (strength > 0) {
+      lag = Math.hypot(aimX - hoverX, aimY - hoverY);
+      const follow = 1 - Math.exp(-dt / 0.075);
+      hoverX = ease(hoverX, aimX, follow);
+      hoverY = ease(hoverY, aimY, follow);
+    } else {
+      // Released material falls back to the rim without crossing the shadow.
+      const radius = Math.max(1, Math.hypot(hoverX, hoverY));
+      const fall = ease(1, 1 / radius, 1 - Math.exp(-dt / 0.24));
+      hoverX *= fall;
+      hoverY *= fall;
+    }
+    motionHeat = ease(motionHeat, Math.min(1, lag * 1.8), 1 - Math.exp(-dt / 0.14));
+    glow = ease(glow, strength, 1 - Math.exp(-dt / (strength > glow ? 0.1 : 0.22)));
+    if (strength === 0 && glow < 0.005) glow = motionHeat = 0;
+  }
 
   function easeRgb(cur: Rgb | null, target: Rgb, k: number): Rgb {
     if (!cur) return [target[0], target[1], target[2]];
@@ -275,7 +310,7 @@
     }
 
     const dt = snap || last === 0 ? 0 : Math.min((now - last) / 1000, 0.1);
-    last = now;
+    last = snap ? 0 : now;
 
     const want = palette(el, tone);
     const kc = snap || !ca ? 1 : 1 - Math.exp(-dt / 0.45);
@@ -323,13 +358,11 @@
     gl.useProgram(prog.program);
 
     gl.uniform2f(prog.uRes, w, h);
-    if (prog.uView) {
-      const k = 1 - Math.exp(-dt / 0.32);
-      viewX = snap ? 0 : ease(viewX, aimX, k);
-      viewY = snap ? 0 : ease(viewY, aimY, k);
-      gl.uniform2f(prog.uView, viewX, viewY);
+    if (prog.uHover) {
+      updateHover(dt);
+      gl.uniform4f(prog.uHover, hoverX, hoverY, glow, motionHeat);
     }
-    gl.uniform1f(prog.uTime, phase);
+    gl.uniform1f(prog.uTime, initialPhase + phase);
     gl.uniform1f(prog.uRealTime, realClock);
     gl.uniform3f(prog.uColA, ca[0], ca[1], ca[2]);
     gl.uniform3f(prog.uColB, cb[0], cb[1], cb[2]);
@@ -346,11 +379,13 @@
 
   $effect(() => {
     void [contextRev];
-    if (!canvas || !active || calm || (!compiled && visual === 'horizon')) return;
+    if (!canvas || !active || calm || still || (!compiled && visual === 'horizon')) return;
+    // Keep draw's reactive reads out of this effect so traffic updates don't restart the loop.
     let drawn = 0;
-    draw(performance.now(), false);
     let frame = requestAnimationFrame(function tick(now) {
-      if (now - drawn >= 31) {
+      // Return to the idle budget even if the pointer is parked over the disc.
+      const moving = motionHeat > 0.04 || Math.abs(strength - glow) > 0.04;
+      if (now - drawn >= (moving ? 15 : 31)) {
         drawn = now;
         draw(now, false);
       }
@@ -359,15 +394,24 @@
     return () => {
       cancelAnimationFrame(frame);
       last = 0;
+      strength = glow = motionHeat = 0;
     };
   });
 
   $effect(() => {
-    if (canvas && active && calm) draw(performance.now(), true);
+    if (canvas && active && (calm || still)) draw(performance.now(), true);
   });
 </script>
 
-<canvas bind:this={canvas} aria-hidden="true" onpointermove={aim} onpointerleave={resetView}></canvas>
+<svelte:window onblur={release} />
+<canvas
+  bind:this={canvas}
+  aria-hidden="true"
+  onpointerenter={aim}
+  onpointermove={aim}
+  onpointerleave={release}
+  onpointercancel={release}
+></canvas>
 {#if !compiled && visual === 'horizon'}
   <!-- Static silhouette for webviews without WebGL2. -->
   <svg class="shadow" viewBox="0 0 600 450" aria-hidden="true">

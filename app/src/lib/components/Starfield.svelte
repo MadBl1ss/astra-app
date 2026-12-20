@@ -1,12 +1,12 @@
 <script lang="ts">
+  import { hex, type Rgb } from '../home/colors';
+
   // The night behind the globe of Home: a few hundred faint stars, some of
   // which slowly breathe. Pure decoration, so hidden from screen readers and
   // drawn as cheaply as possible: the still stars are painted once into a
   // layer of their own, and only the breathing ones are redrawn, a dozen
   // times a second, and only while the window is looked at.
   let { active }: { /** False while nobody looks at the window: the sky stands still. */ active: boolean } = $props();
-
-  type Rgb = [number, number, number];
 
   interface Star {
     /** Place in the box, 0…1 on both axes: a resized window keeps its sky. */
@@ -84,11 +84,6 @@
     sizes.observe(el);
     return () => sizes.disconnect();
   });
-
-  function hex(value: string, fallback: Rgb): Rgb {
-    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(value.trim());
-    return m ? [parseInt(m[1]!, 16), parseInt(m[2]!, 16), parseInt(m[3]!, 16)] : fallback;
-  }
 
   const rgba = (c: Rgb, alpha: number) => `rgb(${c[0]} ${c[1]} ${c[2]} / ${alpha})`;
 

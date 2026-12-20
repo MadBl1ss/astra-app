@@ -1,6 +1,7 @@
 <script lang="ts">
   import { lattice, unit, type Vec3 } from '../globe/lattice';
   import type { Place } from '../globe/places';
+  import { hex, type Rgb } from '../home/colors';
   import type { RailLook, Tone } from '../view';
 
   // The picture of Home: the Earth as dots, and the beam from this computer
@@ -15,6 +16,7 @@
     to,
     rate,
     active,
+    still = false,
   }: {
     tone: Tone;
     /** How the path through the VPN looks: the beam is that path. */
@@ -26,9 +28,9 @@
     rate: number | null;
     /** False while nobody looks at the window: the globe stands still. */
     active: boolean;
+    /** Render a preview frame with the complete route, without a running loop. */
+    still?: boolean;
   } = $props();
-
-  type Rgb = [number, number, number];
 
   const dots = lattice();
   const STEPS = 64;
@@ -59,11 +61,6 @@
     sizes.observe(el);
     return () => sizes.disconnect();
   });
-
-  function hex(value: string, fallback: Rgb): Rgb {
-    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(value.trim());
-    return m ? [parseInt(m[1]!, 16), parseInt(m[2]!, 16), parseInt(m[3]!, 16)] : fallback;
-  }
 
   interface Palette {
     a: Rgb;
@@ -243,7 +240,7 @@
     }
 
     const dt = snap || last === 0 ? 0 : Math.min((now - last) / 1000, 0.1);
-    last = now;
+    last = snap ? 0 : now;
     clock += dt;
 
     // Colours drift to those of the new state instead of jumping.
@@ -501,7 +498,7 @@
   // process the same whatever is in it, and the sparks on the beam look
   // the same at thirty as at sixty (measured in the real window).
   $effect(() => {
-    if (!canvas || !active || calm) return;
+    if (!canvas || !active || calm || still) return;
     let drawn = 0;
     let frame = requestAnimationFrame(function tick(now) {
       if (now - drawn >= 31) {
@@ -518,7 +515,7 @@
 
   $effect(() => {
     void [tone, beam, from, to, rate, box.w, box.h, themeRev];
-    if (canvas && calm) draw(performance.now(), true);
+    if (canvas && active && (calm || still)) draw(performance.now(), true);
   });
 </script>
 

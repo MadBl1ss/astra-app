@@ -169,8 +169,9 @@ WhatsApp, Discord и Spotify сразу идут через VPN.
 
 - Tauri 2 и Svelte 5: лёгкое окно на системном WebView2.
 - На главном экране видны скорости через VPN и напрямую. В настройках
-  можно выбрать глобус с лучом к стране сервера, стеклянную сферу или
-  «Горизонт» — чёрную дыру, которая реагирует на трафик.
+  оформления можно сравнить глобус с лучом к стране сервера, стеклянную
+  сферу и «Горизонт» — чёрную дыру, которая реагирует на трафик и курсор.
+  Наведи мышь на миниатюру, чтобы увидеть анимацию до выбора.
 - Тёмная и светлая темы, значок в трее, автозапуск.
 - **Обновления сами**: о новой версии скажет значок в окне; установщик
   проверяется по подписи.
@@ -515,9 +516,10 @@ ads, no telemetry.
 ### The window
 
 - Tauri 2 and Svelte 5: a light window on the system WebView2.
-- Home shows live speeds for VPN and direct traffic. Choose a globe with
-  a beam to the server's country, a glass orb or Horizon, a black hole
-  that responds to VPN traffic.
+- Home shows live speeds for VPN and direct traffic. Hover over the
+  previews in Settings to compare a globe with a beam to the server's
+  country, a glass orb and Horizon, a black hole that responds to VPN
+  traffic and the pointer.
 - Dark and light themes, a tray icon, autostart.
 - **Updates itself**: an icon in the window tells you about a new version;
   the installer is verified by its signature.
