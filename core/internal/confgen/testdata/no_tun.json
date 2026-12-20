@@ -1,6 +1,6 @@
 {
   "dns": {
-    "final": "dns-proxy",
+    "final": "dns-direct",
     "rules": [
       {
         "rule_set": "servers-dns",
@@ -48,7 +48,7 @@
       },
       {
         "clash_mode": "Rule",
-        "server": "dns-proxy"
+        "server": "dns-direct"
       }
     ],
     "servers": [

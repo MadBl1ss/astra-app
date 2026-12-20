@@ -98,11 +98,19 @@ func TestRoundTripAndMove(t *testing.T) {
 	if testjson.Get(raw, "rules.0.process_name.0") != "steamwebhelper.exe" || testjson.Get(raw, "rules.0.domain_suffix") != "" {
 		t.Fatalf("process_name и domain_suffix в одном правиле: %s", raw)
 	}
-	// The DNS file must never carry IPs or programs (see the package comment).
+	// vpn-dns carries both processes and domains as separate headless rules
+	// (never ip_cidr); direct-dns carries domains only.
 	dns, _ := os.ReadFile(File(dir, TagVPN+"-dns"))
-	if strings.Contains(string(dns), "ip_cidr") || strings.Contains(string(dns), "process_name") ||
-		!strings.Contains(string(dns), "steamcommunity.com") || !strings.Contains(string(dns), "exact.example.com") {
+	if strings.Contains(string(dns), "ip_cidr") ||
+		testjson.Get(dns, "rules.0.process_name.0") != "steamwebhelper.exe" ||
+		testjson.Get(dns, "rules.0.domain_suffix") != "" ||
+		!strings.Contains(testjson.Get(dns, "rules.1"), "steamcommunity.com") ||
+		!strings.Contains(testjson.Get(dns, "rules.1"), "exact.example.com") {
 		t.Errorf("vpn-dns.json: %s", dns)
+	}
+	directDNS, _ := os.ReadFile(File(dir, TagDirect+"-dns"))
+	if strings.Contains(string(directDNS), "process_name") || strings.Contains(string(directDNS), "ip_cidr") {
+		t.Errorf("direct-dns.json: %s", directDNS)
 	}
 
 	if !got.Remove(TagVPN, "process", "steamwebhelper.exe") || len(got.VPN.Processes) != 0 {
@@ -140,13 +148,30 @@ func TestSaveLeavesUnchangedFilesAlone(t *testing.T) {
 	if err := Save(dir, s); err != nil {
 		t.Fatal(err)
 	}
-	if stamp(TagVPN) == old[TagVPN] {
-		t.Error("vpn.json изменился, а файл не переписан")
+	for _, tag := range []string{TagVPN, TagVPN + "-dns"} {
+		if stamp(tag) == old[tag] {
+			t.Errorf("%s.json изменился, а файл не переписан", tag)
+		}
 	}
-	for _, tag := range []string{TagVPN + "-dns", TagDirect, TagDirect + "-dns"} {
+	for _, tag := range []string{TagDirect, TagDirect + "-dns"} {
 		if stamp(tag) != old[tag] {
 			t.Errorf("%s.json не менялся, а файл переписан", tag)
 		}
+	}
+
+	// Adding an IP to VPN changes vpn.json only; vpn-dns.json stays untouched.
+	for _, tag := range []string{TagVPN, TagVPN + "-dns"} {
+		old[tag] = stampPast(t, File(dir, tag))
+	}
+	s.Add(TagVPN, "ip", "91.108.0.0/16")
+	if err := Save(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	if stamp(TagVPN) == old[TagVPN] {
+		t.Error("vpn.json изменился (ip), а файл не переписан")
+	}
+	if stamp(TagVPN+"-dns") != old[TagVPN+"-dns"] {
+		t.Error("vpn-dns.json не должен переписываться при добавлении IP")
 	}
 }
 

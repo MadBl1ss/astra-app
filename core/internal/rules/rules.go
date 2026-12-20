@@ -8,10 +8,10 @@
 //	rules/direct.json      route: these go direct (checked first, so they win)
 //	rules/vpn.json         route: these go through the "proxy" selector
 //	rules/direct-dns.json  DNS: the domains of direct.json, resolved locally
-//	rules/vpn-dns.json     DNS: the domains of vpn.json, resolved through the VPN
+//	rules/vpn-dns.json     DNS: the programs and domains of vpn.json, resolved through the VPN
 //	rules/servers-dns.json DNS: the VPN servers' own names, resolved locally
 //
-// The *-dns files carry domains only. An ip_cidr inside a rule-set that a DNS
+// The *-dns files never carry ip_cidr. An ip_cidr inside a rule-set that a DNS
 // rule references turns that rule into a response filter, which would send
 // every lookup through the VPN resolver first.
 package rules
@@ -327,6 +327,21 @@ func dnsRules(l List) []headless {
 	return []headless{{Domain: l.Domains, DomainSuffix: l.Suffixes, DomainKeyword: l.Keywords}}
 }
 
+// vpnDNSRules includes both the VPN list's programs and its domains as
+// separate headless rules (ORed). Programs routed through the VPN (such as
+// browsers) then resolve via the VPN in Split DNS mode when they send DNS
+// queries directly, without turning the rule-set into an IP response filter.
+func vpnDNSRules(l List) []headless {
+	var out []headless
+	if len(l.Processes) > 0 {
+		out = append(out, headless{ProcessName: l.Processes})
+	}
+	if d := dnsRules(l); d != nil {
+		out = append(out, d...)
+	}
+	return out
+}
+
 func writeRuleSet(path string, rules []headless) error {
 	if rules == nil {
 		rules = []headless{}
@@ -358,7 +373,7 @@ func Save(dir string, s Set) error {
 		{TagDirect, routeRules(s.Direct)},
 		{TagDirect + "-dns", dnsRules(s.Direct)},
 		{TagVPN, routeRules(s.VPN)},
-		{TagVPN + "-dns", dnsRules(s.VPN)},
+		{TagVPN + "-dns", vpnDNSRules(s.VPN)},
 	}
 	for _, f := range files {
 		if err := writeRuleSet(File(dir, f.tag), f.rules); err != nil {

@@ -135,8 +135,9 @@ type Input struct {
 
 	IPv6        string // proto.IPv6Tunnel: IPv6 goes into the TUN; proto.IPv6Block: IPv4 only
 	StrictRoute bool
-	// SmartDNS changes the resolver in Rule mode. Only an explicit split
-	// setting lets unmatched public queries use the local resolver.
+	// SmartDNS changes the resolver in Rule mode. Split is the default; only
+	// an explicit protected setting routes unmatched public queries through
+	// the VPN resolver.
 	SmartDNS string
 	// RouteWSL sends WSL traffic through the VPN in Smart mode: kernel-
 	// forwarded WSL2 packets that arrive on the TUN without a Windows socket
@@ -278,24 +279,24 @@ func Build(in Input) ([]byte, error) {
 	}
 
 	// Keep Global ahead of Smart-only exceptions, so a live mode switch
-	// works in either direction. Server bootstrap and direct-dns stay first.
+	// works in either direction. Server bootstrap and direct-dns stay first,
+	// and smart-local stays ahead of vpn-dns in both policies so LAN names
+	// still resolve locally for browsers in the VPN list.
 	dns := cfg["dns"].(map[string]any)
-	splitDNS := in.SmartDNS == proto.SmartDNSSplit
-	if splitDNS {
-		dns["final"] = "dns-direct"
+	finalDNS := "dns-direct"
+	if in.SmartDNS == proto.SmartDNSProtected {
+		finalDNS = "dns-proxy"
 	}
+	dns["final"] = finalDNS
 	var dnsRules []any
 	for _, item := range dns["rules"].([]any) {
 		r := item.(map[string]any)
 		switch marker(r) {
 		case "smart-local":
-			// Hosts, mDNS, local names and private reverse lookups. Split
-			// retains its original VPN/WSL rules and local default.
-			if splitDNS {
-				continue
-			}
+			// Kept in both policies: hosts, mDNS, local names and private
+			// reverse lookups must resolve locally even for VPN processes.
 		case "smart-default":
-			r["server"] = dns["final"]
+			r["server"] = finalDNS
 		case "wsl":
 			if !in.RouteWSL || in.NoTUN {
 				continue

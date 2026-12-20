@@ -12,13 +12,13 @@ type Progress = { event: 'chunk'; got: number; total: number | null } | { event:
 export function shellSource(): UpdateSource {
   return {
     check: () => invoke<UpdateInfo | null>('update_check'),
-    async download(progress, downloaded): Promise<void> {
+    async download(version, progress, downloaded): Promise<void> {
       const channel = new Channel<Progress>();
       channel.onmessage = (m) => {
         if (m.event === 'chunk') progress(m.got, m.total);
         else downloaded();
       };
-      await invoke('update_download', { progress: channel });
+      await invoke('update_download', { version, progress: channel });
     },
     install: () => invoke('update_install'),
   };

@@ -159,7 +159,7 @@
     "guard": true,
     "allowLan": true,
     "ipv6": "tunnel",
-    "smartDns": "protected",
+    "smartDns": "split",
     "failover": false,
     "autoUpdateSubs": "12h",
     "localProxyPort": 0,

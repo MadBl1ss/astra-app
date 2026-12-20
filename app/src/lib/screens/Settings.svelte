@@ -24,6 +24,7 @@
   import { guardLook } from '../guard';
   import { flagOfCode } from '../view';
   import DiagDialog from './DiagDialog.svelte';
+  import ProtectedDnsDialog from './ProtectedDnsDialog.svelte';
 
   let { state: s }: { state: State } = $props();
 
@@ -142,7 +143,7 @@
     if (appUpdates.lastCheck && !appUpdates.lastCheck.error) return t.updatesLatest(clock(new Date(appUpdates.lastCheck.at).toISOString()));
     return t.updatesNote;
   });
-  const updateError = $derived(appUpdates.available ? null : (appUpdates.lastCheck?.error ?? null));
+  const updateError = $derived(appUpdates.lastCheck?.error ?? null);
 
   let engines = $state<EngineVersion[] | null>(null);
   $effect(() => {
@@ -167,7 +168,14 @@
     { value: 'split', label: t.smartDnsSplit },
     { value: 'protected', label: t.smartDnsProtected },
   ] as const;
-  const dnsSummary = `${t.smartDnsIntro} ${t.smartDnsSplit}. ${t.smartDnsSplitInfo} ${t.smartDnsProtected}. ${t.smartDnsRecommended}. ${t.smartDnsProtectedInfo}`;
+  const dnsSummary = `${t.smartDnsIntro} ${t.smartDnsSplit}. ${t.smartDnsDefault}. ${t.smartDnsSplitInfo} ${t.smartDnsProtected}. ${t.smartDnsProtectedInfo}`;
+  let protectedDnsNotice = $state(false);
+
+  function pickSmartDns(mode: Settings['smartDns']): void {
+    if (mode === shown.smartDns) return;
+    void set('smartDns', mode);
+    if (mode === 'protected') protectedDnsNotice = true;
+  }
 
   const updates = [
     { value: 'off', label: t.autoUpdateOff },
@@ -342,7 +350,7 @@
       <SettingRow label={t.smartDns} note={t.smartDnsNote[shown.smartDns]} error={errors.smartDns}>
         {#snippet children()}
           <div class="seg2">
-            <Segments options={smartDns} value={shown.smartDns} label={t.smartDns} onchange={(v) => set('smartDns', v)} />
+            <Segments options={smartDns} value={shown.smartDns} label={t.smartDns} onchange={pickSmartDns} />
           </div>
           <Popcard width={396} summary={dnsSummary}>
             {#snippet trigger(describedby)}
@@ -353,9 +361,9 @@
             {#snippet card()}
               <span class="dns-tip">
                 <span>{t.smartDnsIntro}</span>
-                <strong>{t.smartDnsSplit}</strong>
+                <strong>{t.smartDnsSplit} <span>{t.smartDnsDefault}</span></strong>
                 <span>{t.smartDnsSplitInfo}</span>
-                <strong>{t.smartDnsProtected} <span>{t.smartDnsRecommended}</span></strong>
+                <strong>{t.smartDnsProtected}</strong>
                 <span>{t.smartDnsProtectedInfo}</span>
               </span>
             {/snippet}
@@ -469,6 +477,9 @@
       <SettingRow label={t.updates} note={updateNote} error={updateError}>
         {#snippet children()}
           {#if appUpdates.available}
+            <Button variant="ghost" icon="refresh" busy={appUpdates.checking} onclick={() => appUpdates.check(true)}>
+              {appUpdates.checking ? t.updatesChecking : t.updatesCheck}
+            </Button>
             <Button icon="download" onclick={() => appUpdates.show()}>{ru.update.outdated(appUpdates.available.version)}</Button>
           {:else}
             <Button icon="refresh" busy={appUpdates.checking} disabled={!appUpdates.attached} onclick={() => appUpdates.check(true)}>
@@ -504,6 +515,16 @@
 
 {#if checking}
   <DiagDialog onclose={() => (checking = false)} />
+{/if}
+
+{#if protectedDnsNotice}
+  <ProtectedDnsDialog
+    onclose={() => (protectedDnsNotice = false)}
+    onrevert={() => {
+      protectedDnsNotice = false;
+      void set('smartDns', 'split');
+    }}
+  />
 {/if}
 
 <style>

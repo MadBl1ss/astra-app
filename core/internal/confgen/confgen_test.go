@@ -150,7 +150,7 @@ func goldenCases(t *testing.T) []goldenCase {
 
 	localProxy, _ := base(t, false, "t-DE", "t-NL")
 	localProxy.LocalProxyPort = 2080
-	localProxy.SmartDNS = proto.SmartDNSSplit
+	localProxy.SmartDNS = proto.SmartDNSProtected
 
 	noTUN, _ := base(t, false, "t-DE", "t-NL")
 	noTUN.NoTUN = true
@@ -159,7 +159,7 @@ func goldenCases(t *testing.T) []goldenCase {
 	v4only.IPv6 = "block"
 	v4only.StrictRoute = false
 	v4only.RouteWSL = false
-	v4only.SmartDNS = proto.SmartDNSSplit
+	v4only.SmartDNS = proto.SmartDNSProtected
 
 	withGate, gateXray := base(t, true, "t-DE", "t-LV")
 	withGate.Gate = &Gate{Port: 2090, Password: "made-up-gate-secret"}

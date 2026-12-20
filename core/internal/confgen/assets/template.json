@@ -88,10 +88,10 @@
       {
         "_strelka": "smart-default",
         "clash_mode": "Rule",
-        "server": "dns-proxy"
+        "server": "dns-direct"
       }
     ],
-    "final": "dns-proxy",
+    "final": "dns-direct",
     "strategy": "ipv4_only"
   },
   "inbounds": [
