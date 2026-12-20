@@ -105,7 +105,7 @@ func TestSelfRuleSendsOnlyTheDaemonDirect(t *testing.T) {
 	}
 	rules := testjson.Get(raw, "route.rules")
 	self := strings.Index(rules, `strelkad`)
-	glob := strings.Index(rules, "clash_mode")
+	glob := strings.Index(rules, `"clash_mode":"Global"`)
 	if self < 0 || glob < 0 || self > glob {
 		t.Fatalf("правило службы должно стоять раньше «весь трафик»: %s", rules)
 	}
@@ -279,13 +279,21 @@ func TestBuildKeepsThePromises(t *testing.T) {
 	if strings.Contains(string(raw), `"process_name"`) || !strings.Contains(testjson.Get(raw, "route.rules"), "Strelka") {
 		t.Errorf("правило для xray должно быть по полному пути: %s", testjson.Get(raw, "route.rules"))
 	}
-	// Order matters: LAN and the direct list win over "all traffic", and
-	// the WSL rules sit after the VPN list so direct always wins over them.
+	// Order matters: LAN and the direct list win over "all traffic", the
+	// WSL rules sit after the VPN list so direct always wins over them, and
+	// the explicit "Rule" mode rule sits at the end so sing-box registers
+	// both modes even when started in Global.
 	order := testjson.Get(raw, "route.rules")
-	private, direct, glob, vpn, wsl := strings.Index(order, "ip_is_private"), strings.LastIndex(order, `"rule_set":"direct"`),
-		strings.Index(order, "clash_mode"), strings.Index(order, `"rule_set":"vpn"`), strings.Index(order, `"invert":true,"process_path_regex":[".+"]`)
-	if !(private >= 0 && private < direct && direct < glob && glob < vpn && vpn < wsl) {
-		t.Errorf("порядок правил: private=%d direct=%d global=%d vpn=%d wsl=%d", private, direct, glob, vpn, wsl)
+	private, direct, glob, vpn, wsl, ruleMode := strings.Index(order, "ip_is_private"), strings.LastIndex(order, `"rule_set":"direct"`),
+		strings.Index(order, `"clash_mode":"Global"`), strings.Index(order, `"rule_set":"vpn"`),
+		strings.Index(order, `"invert":true,"process_path_regex":[".+"]`), strings.Index(order, `"clash_mode":"Rule"`)
+	if !(private >= 0 && private < direct && direct < glob && glob < vpn && vpn < wsl && wsl < ruleMode) {
+		t.Errorf("порядок правил: private=%d direct=%d global=%d vpn=%d wsl=%d rule=%d", private, direct, glob, vpn, wsl, ruleMode)
+	}
+	dnsOrder := testjson.Get(raw, "dns.rules")
+	dnsGlob, dnsRule := strings.Index(dnsOrder, `"clash_mode":"Global"`), strings.Index(dnsOrder, `"clash_mode":"Rule"`)
+	if !(dnsGlob >= 0 && dnsGlob < dnsRule) {
+		t.Errorf("порядок правил DNS: global=%d rule=%d", dnsGlob, dnsRule)
 	}
 
 	// A selection that is gone falls back to the first server instead of
@@ -613,5 +621,123 @@ func TestBuildProbeWireGuardEndpointLiveClashAPI(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		t.Fatalf("Clash API returned 404 for WireGuard endpoint tag wg-NO")
+	}
+}
+
+// Live no-TUN runtime check: verifies sing-box 1.14 registers both "Rule" and
+// "Global" in mode-list and switches both ways regardless of which mode the
+// config started with.
+func TestBuildModeSwitchingLiveClashAPI(t *testing.T) {
+	box := exe(enginesDir(t), "sing-box")
+	if _, err := os.Stat(box); err != nil {
+		t.Skipf("нет %s: живая проверка пропущена", box)
+	}
+	freePort := func(t *testing.T) (string, int) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := ln.Addr().(*net.TCPAddr)
+		ln.Close()
+		return addr.String(), addr.Port
+	}
+
+	cases := []struct {
+		name  string
+		start string
+		want  string
+		other string
+	}{
+		{"start_rule", proto.ModeRule, ClashRule, ClashGlobal},
+		{"start_global", proto.ModeGlobal, ClashGlobal, ClashRule},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			apiAddr, _ := freePort(t)
+			_, proxyPort := freePort(t)
+
+			in, _ := base(t, false, "t-DE")
+			in.Mode = tc.start
+			in.NoTUN = true
+			in.LocalProxyPort = proxyPort
+			in.Controller = apiAddr
+			in.Secret = "testsec"
+
+			raw, err := Build(in)
+			if err != nil {
+				t.Fatalf("Build(%s): %v", tc.start, err)
+			}
+			dir := t.TempDir()
+			rulesDir := filepath.Join(dir, "rules")
+			if _, err := rules.Ensure(rulesDir); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteAutoLists(rulesDir); err != nil {
+				t.Fatal(err)
+			}
+			cfgPath := filepath.Join(dir, "config.json")
+			if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, box, "run", "-c", cfgPath, "-D", dir, "--disable-color")
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start sing-box: %v", err)
+			}
+			t.Cleanup(func() {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			})
+
+			api := clash.New(apiAddr, "testsec")
+			t.Cleanup(api.Close)
+			ready := false
+			for i := 0; i < 40; i++ {
+				if _, err := api.Version(ctx); err == nil {
+					ready = true
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			if !ready {
+				t.Fatalf("sing-box did not answer Clash API")
+			}
+
+			cur, list, err := api.Mode(ctx)
+			if err != nil {
+				t.Fatalf("GET /configs: %v", err)
+			}
+			if cur != tc.want {
+				t.Fatalf("initial mode = %q, want %q (mode-list=%v)", cur, tc.want, list)
+			}
+			if !contains(list, ClashRule) || !contains(list, ClashGlobal) {
+				t.Fatalf("mode-list = %v, want both %q and %q", list, ClashRule, ClashGlobal)
+			}
+
+			if err := api.SetMode(ctx, tc.other); err != nil {
+				t.Fatalf("SetMode(%q): %v", tc.other, err)
+			}
+			cur, list, err = api.Mode(ctx)
+			if err != nil {
+				t.Fatalf("GET /configs after switch: %v", err)
+			}
+			if cur != tc.other {
+				t.Fatalf("after switch: mode = %q, want %q (mode-list=%v)", cur, tc.other, list)
+			}
+
+			if err := api.SetMode(ctx, tc.want); err != nil {
+				t.Fatalf("SetMode(%q) back: %v", tc.want, err)
+			}
+			cur, list, err = api.Mode(ctx)
+			if err != nil {
+				t.Fatalf("GET /configs after switch back: %v", err)
+			}
+			if cur != tc.want {
+				t.Fatalf("after switch back: mode = %q, want %q (mode-list=%v)", cur, tc.want, list)
+			}
+		})
 	}
 }
