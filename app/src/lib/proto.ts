@@ -237,6 +237,8 @@ export interface Settings {
   allowLan: boolean;
   ipv6: 'tunnel' | 'block';
   smartDns: 'protected' | 'split';
+  /** DoH server for VPN DNS queries: preset name or custom https:// URL. */
+  dnsServer: string;
   failover: boolean;
   autoUpdateSubs: 'off' | '6h' | '12h' | '24h';
   localProxyPort: number;

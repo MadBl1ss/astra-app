@@ -607,6 +607,9 @@ func TestErrorsAreCodedAndWorded(t *testing.T) {
 	for _, invalid := range []any{"direct", "", false, nil} {
 		check(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"smartDns": invalid}}, proto.CodeInvalidParams)
 	}
+	for _, invalid := range []any{"unknown", "", "http://1.1.1.1/dns-query", "https://localhost/dns-query", "https://bad host/dns-query", false, nil} {
+		check(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"dnsServer": invalid}}, proto.CodeInvalidParams)
+	}
 	check(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"localProxyPort": 80}}, proto.CodeInvalidParams)
 	check(proto.MethodLegacyImport, proto.LegacyImportParams{Dir: t.TempDir()}, proto.CodeInvalid) // not an old Strelka
 	check("нет.такого", nil, proto.CodeMethodNotFound)

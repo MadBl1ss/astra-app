@@ -11,6 +11,7 @@
   import SettingRow from '../components/SettingRow.svelte';
   import Switch from '../components/Switch.svelte';
   import { clock } from '../format';
+  import { dnsChoiceOf, isDnsPreset, validateCustomDoh, type DnsChoice } from '../dns';
   import { CITIES, cityOf } from '../globe/cities';
   import { ru } from '../i18n/ru';
   import { prefs, type HomeVisual, type TagLook } from '../prefs.svelte';
@@ -175,6 +176,58 @@
     if (mode === shown.smartDns) return;
     void set('smartDns', mode);
     if (mode === 'protected') protectedDnsNotice = true;
+  }
+
+  // ---- encrypted DoH server (dns-proxy) ----
+
+  const dnsOptions = [
+    { value: 'cloudflare', label: t.dnsPresets.cloudflare },
+    { value: 'google', label: t.dnsPresets.google },
+    { value: 'quad9', label: t.dnsPresets.quad9 },
+    { value: 'adguard', label: t.dnsPresets.adguard },
+    { value: 'custom', label: t.dnsPresets.custom },
+  ] as const;
+
+  let customDnsOpen = $state(false);
+  let lastCustomDns = $state('');
+  let customDnsText = $state('');
+  let customDnsError = $state<string | null>(null);
+
+  const dnsServerValue = $derived(shown.dnsServer);
+  const dnsChoice = $derived<DnsChoice>(customDnsOpen ? 'custom' : dnsChoiceOf(dnsServerValue));
+  const customDnsDirty = $derived(
+    customDnsText.trim() !== '' && customDnsText.trim() !== (isDnsPreset(dnsServerValue) ? '' : dnsServerValue),
+  );
+
+  $effect(() => {
+    if (!isDnsPreset(dnsServerValue)) {
+      lastCustomDns = dnsServerValue;
+      customDnsText = dnsServerValue;
+      customDnsOpen = true;
+    }
+  });
+
+  function pickDnsChoice(choice: DnsChoice): void {
+    customDnsError = null;
+    if (choice === 'custom') {
+      customDnsOpen = true;
+      if (!customDnsText) customDnsText = lastCustomDns;
+      return;
+    }
+    customDnsOpen = false;
+    if (choice !== shown.dnsServer) void set('dnsServer', choice);
+  }
+
+  function applyCustomDns(): void {
+    const res = validateCustomDoh(customDnsText);
+    if (!res.ok) {
+      customDnsError = t.dnsCustomErrors[res.reason];
+      return;
+    }
+    customDnsError = null;
+    customDnsText = res.value;
+    lastCustomDns = res.value;
+    if (res.value !== shown.dnsServer) void set('dnsServer', res.value);
   }
 
   const updates = [
@@ -370,6 +423,29 @@
           </Popcard>
         {/snippet}
       </SettingRow>
+      <SettingRow label={t.dnsServer} note={t.dnsPresetNote[dnsChoice]} error={errors.dnsServer} wide>
+        {#snippet children()}
+          <div class="dns-ctl">
+            <Segments options={dnsOptions} value={dnsChoice} label={t.dnsServer} onchange={pickDnsChoice} />
+            {#if dnsChoice === 'custom'}
+              <div class="dns-custom">
+                <Field
+                  label={t.dnsCustomLabel}
+                  hideLabel
+                  bind:value={customDnsText}
+                  placeholder={t.dnsCustomPlaceholder}
+                  inputmode="url"
+                  mono
+                  error={customDnsError}
+                  onkeydown={() => (customDnsError = null)}
+                  onenter={applyCustomDns}
+                />
+                <Button disabled={!customDnsDirty} onclick={applyCustomDns}>{t.dnsCustomSave}</Button>
+              </div>
+            {/if}
+          </div>
+        {/snippet}
+      </SettingRow>
       <SettingRow label={t.wsl} note={t.wslNote} error={errors.routeWsl}>
         {#snippet children()}
           <Switch size="sm" label={t.wsl} checked={shown.routeWsl} onchange={(on) => set('routeWsl', on)} />
@@ -554,6 +630,19 @@
 
   .seg2 {
     width: 220px;
+  }
+
+  .dns-ctl {
+    display: grid;
+    gap: var(--s2);
+    width: 100%;
+  }
+
+  .dns-custom {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--s2);
   }
 
   .dns-help {

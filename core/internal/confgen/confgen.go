@@ -139,6 +139,9 @@ type Input struct {
 	// an explicit protected setting routes unmatched public queries through
 	// the VPN resolver.
 	SmartDNS string
+	// DNSServer selects the DoH resolver used by dns-proxy (preset name or
+	// custom https:// URL); empty falls back to Cloudflare 1.1.1.1.
+	DNSServer string
 	// RouteWSL sends WSL traffic through the VPN in Smart mode: kernel-
 	// forwarded WSL2 packets that arrive on the TUN without a Windows socket
 	// owner, plus WSL host helpers. Ignored when NoTUN is set.
@@ -283,6 +286,34 @@ func Build(in Input) ([]byte, error) {
 	// and smart-local stays ahead of vpn-dns in both policies so LAN names
 	// still resolve locally for browsers in the VPN list.
 	dns := cfg["dns"].(map[string]any)
+	dnsCfg, ok := proto.ParseDNSServer(in.DNSServer)
+	if !ok {
+		dnsCfg, _ = proto.ParseDNSServer(proto.DNSCloudflare)
+	}
+	for _, item := range dns["servers"].([]any) {
+		srv := item.(map[string]any)
+		if srv["tag"] != "dns-proxy" {
+			continue
+		}
+		srv["server"] = dnsCfg.Host
+		if dnsCfg.Port > 0 && dnsCfg.Port != 443 {
+			srv["server_port"] = dnsCfg.Port
+		} else {
+			delete(srv, "server_port")
+		}
+		if dnsCfg.Path != "" && dnsCfg.Path != "/dns-query" {
+			srv["path"] = dnsCfg.Path
+		} else {
+			delete(srv, "path")
+		}
+		// Resolve domain-based DoH hosts explicitly through dns-direct so
+		// sing-box never hits a loopback (e.g. with WireGuard or Protected DNS).
+		if !dnsCfg.IsIP {
+			srv["domain_resolver"] = "dns-direct"
+		} else {
+			delete(srv, "domain_resolver")
+		}
+	}
 	finalDNS := "dns-direct"
 	if in.SmartDNS == proto.SmartDNSProtected {
 		finalDNS = "dns-proxy"

@@ -632,6 +632,29 @@ export const ru = {
     smartDnsProtected: 'Защищённый',
     smartDnsProtectedInfo:
       'Почти все запросы идут через VPN, чтобы провайдер не мог их прочитать или подменить ответ. Адреса домашних устройств, VPN-серверов и сайтов из списка «Напрямую» ищутся локально. При сбое VPN-сервера могут перестать открываться и прямые сайты.',
+    dnsServer: 'Защищённый DNS-сервер',
+    dnsPresets: {
+      cloudflare: 'Cloudflare',
+      google: 'Google',
+      quad9: 'Quad9',
+      adguard: 'AdGuard',
+      custom: 'Свой DoH',
+    },
+    dnsPresetNote: {
+      cloudflare: 'Cloudflare (1.1.1.1) — быстрый DNS по умолчанию, работает поверх VPN. Смена перезапускает VPN.',
+      google: 'Google (8.8.8.8 / dns.google) — работает поверх VPN. Смена перезапускает VPN.',
+      quad9: 'Quad9 (9.9.9.9 / dns.quad9.net) — фильтрует вредоносные сайты, работает поверх VPN. Смена перезапускает VPN.',
+      adguard: 'AdGuard (dns.adguard-dns.com) — блокирует рекламу и трекеры, работает поверх VPN. Смена перезапускает VPN.',
+      custom: 'Свой DNS поверх HTTPS (DoH), например NextDNS или личный сервер. Работает поверх VPN. Смена перезапускает VPN.',
+    },
+    dnsCustomLabel: 'Адрес DoH-сервера',
+    dnsCustomPlaceholder: 'https://dns.example.com/dns-query',
+    dnsCustomSave: 'Применить',
+    dnsCustomErrors: {
+      empty: 'Введи адрес DoH-сервера, начинающийся с https://.',
+      scheme: 'Адрес должен начинаться с https://.',
+      invalid: 'Неверный адрес DoH. Пример: https://dns.example.com/dns-query',
+    },
     wsl: 'WSL через VPN',
     wslNote:
       'Весь трафик из WSL (Ubuntu и других дистрибутивов) идёт через VPN и в режиме «Смарт», кроме локальной сети и списка «Напрямую». Смена перезапускает VPN.',
@@ -1012,6 +1035,7 @@ export const mock = {
   reorderBad: 'В списке есть сервер, которого нет в избранном.',
   badPort: 'Настройка «localProxyPort»: такое значение не подходит.',
   badSmartDns: 'Выбери «Раздельный» или «Защищённый» DNS.',
+  badDnsServer: 'Укажи готовый DNS-сервер или адрес DoH, начинающийся с https://.',
   nameEmpty: 'Название не может быть пустым.',
   reportMade: (file: string) => `Собран отчёт для поддержки: ${file}.`,
   placeDetected: 'Место на глобусе определено по IP.',
