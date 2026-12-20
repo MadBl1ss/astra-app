@@ -132,8 +132,29 @@ async function watchWindow(): Promise<void> {
   });
   // Started with --hidden, the page loads into a window nobody sees.
   const { getCurrentWindow } = await import('@tauri-apps/api/window');
-  win.shown = await getCurrentWindow().isVisible();
+  const current = getCurrentWindow();
+  await current.onFocusChanged(({ payload: focused }) => {
+    if (focused) updates.focus();
+  });
+  win.shown = await current.isVisible();
   updates.visible(win.shown);
+}
+
+/**
+ * After sleep with VPN enabled, Windows can keep reporting online through the
+ * TUN interface while the tunnel is still recovering. Retry a failed or stale
+ * update check once the VPN settles back to "on" or "off".
+ */
+function watchVpnRecovery(): void {
+  let prevPhase: string | null = null;
+  $effect(() => {
+    const phase = daemon.state?.vpn.phase ?? null;
+    const recovered =
+      (prevPhase === 'recovering' || prevPhase === 'connecting' || prevPhase === 'failed') &&
+      (phase === 'on' || phase === 'off');
+    prevPhase = phase;
+    if (recovered) updates.online();
+  });
 }
 
 /**
@@ -195,7 +216,10 @@ async function notifySystem(title: string, body: string): Promise<void> {
 }
 
 export function start(): void {
-  $effect.root(watchTray);
+  $effect.root(() => {
+    watchTray();
+    watchVpnRecovery();
+  });
   void watchWindow();
   void listen('tray://toggle', () => {
     if (daemon.ready) void daemon.toggleVpn();

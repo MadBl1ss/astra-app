@@ -13,14 +13,19 @@ const STEP_MS = 120;
 
 export function mockSource(kind: string): UpdateSource {
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  let checks = 0;
   return {
     async check(): Promise<UpdateInfo | null> {
       await wait(400);
+      checks += 1;
       if (kind === 'none') return null;
       if (kind === 'offline') throw new Error('error sending request for url (https://github.com/…/latest.json)');
+      if (kind === 'stale' && checks === 1) {
+        return { version: '0.2.1', date: '2026-12-13T23:31:24Z', notes: text.updateNotes };
+      }
       return { version: text.updateVersion, date: text.updateDate, notes: text.updateNotes };
     },
-    async download(progress, downloaded): Promise<void> {
+    async download(_version, progress, downloaded): Promise<void> {
       progress(0, SIZE);
       for (let got = 0; got < SIZE; ) {
         await wait(STEP_MS);

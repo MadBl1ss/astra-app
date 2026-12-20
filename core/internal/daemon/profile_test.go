@@ -499,10 +499,11 @@ func TestXrayHelperRunsForItsServers(t *testing.T) {
 }
 
 func TestSmartDNSDefaultsOnInstallAndUpgrade(t *testing.T) {
-	for _, tc := range []struct{ name, settings string }{
-		{"fresh", ""},
-		{"upgrade", `{"routeWsl":false}`},
-		{"unknown", `{"routeWsl":false,"smartDns":"unknown"}`},
+	for _, tc := range []struct{ name, settings, want string }{
+		{"fresh", "", proto.SmartDNSSplit},
+		{"upgrade", `{"routeWsl":false}`, proto.SmartDNSSplit},
+		{"unknown", `{"routeWsl":false,"smartDns":"unknown"}`, proto.SmartDNSSplit},
+		{"saved_protected", `{"routeWsl":false,"smartDns":"protected"}`, proto.SmartDNSProtected},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			paths := emptyData(t)
@@ -512,8 +513,8 @@ func TestSmartDNSDefaultsOnInstallAndUpgrade(t *testing.T) {
 				}
 			}
 			r := startRig(t, paths, "ok")
-			if s := r.last.Settings; s.SmartDNS != proto.SmartDNSProtected || s.RouteWSL != (tc.settings == "") {
-				t.Fatalf("настройки при запуске: %+v", s)
+			if s := r.last.Settings; s.SmartDNS != tc.want || s.RouteWSL != (tc.settings == "") {
+				t.Fatalf("настройки при запуске: %+v (ожидалось smartDns=%q)", s, tc.want)
 			}
 		})
 	}
@@ -526,8 +527,8 @@ func TestSmartDNSSwitchRebuildsConfigAndPersists(t *testing.T) {
 	r.waitPhase(proto.PhaseOn)
 
 	for _, tc := range []struct{ mode, server string }{
-		{proto.SmartDNSSplit, "dns-direct"},
 		{proto.SmartDNSProtected, "dns-proxy"},
+		{proto.SmartDNSSplit, "dns-direct"},
 	} {
 		patch := map[string]any{"patch": map[string]string{"smartDns": tc.mode}}
 		r.call(proto.MethodSettingsSet, patch, nil)

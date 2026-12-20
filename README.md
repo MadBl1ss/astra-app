@@ -110,11 +110,13 @@ WhatsApp, Discord и Spotify сразу идут через VPN.
   задаёт, включать ли защиту вместе с VPN. Если Windows не смогла применить
   защиту, VPN может работать без неё. Astra покажет предупреждение.
 - **DNS в режиме «Смарт».** В «Настройках» → «Сеть» по умолчанию выбран
-  «Защищённый». Astra ищет адреса сайтов через VPN. Для локальных имён,
-  VPN-серверов и доменов из списка «Напрямую» используется локальный DNS.
-  При сбое VPN могут не открыться даже сайты с прямым подключением.
-  «Раздельный» возвращает прежний порядок, при котором адреса сайтов
-  вне списков VPN обычно ищет твоя сеть. Смена настройки перезапускает VPN.
+  «Раздельный»: обычные сайты ищет твоя сеть (они продолжат открываться даже
+  при сбое VPN-сервера), а сайты и программы из списка «Через VPN» (в том
+  числе выбранные браузеры) ищут адреса через VPN, когда делают DNS-запрос
+  сами. «Защищённый» отправляет через VPN почти все DNS-запросы (кроме
+  локальных имён, VPN-серверов и доменов из списка «Напрямую»), но при сбое
+  сервера могут не открыться и прямые сайты — при включении Astra отдельно
+  предупреждает об этом. Смена настройки перезапускает VPN.
 - **IPv6** можно заблокировать.
 - Подписки и ключи хранит служба в `C:\ProgramData\Strelka`; обычный
   пользователь эту папку не читает.
@@ -464,12 +466,15 @@ ads, no telemetry.
 - **Kill switch** on the Windows Filtering Platform. The switch controls
   whether to request protection when connecting. If Windows cannot apply
   it, the VPN can still run and Astra shows a warning.
-- **Smart mode DNS.** Under Settings → Network, Protected is the default.
-  Astra looks up public names through the VPN, with local DNS for local
-  names, VPN servers and domains on the Direct list. A VPN outage may stop
-  even direct sites from loading. Split restores the previous behavior,
-  using local DNS for most names outside the VPN lists. Changing this
-  setting restarts the VPN.
+- **Smart mode DNS.** Under Settings → Network, Split is the default:
+  ordinary sites use local DNS so direct traffic keeps working if a VPN
+  server fails, while sites and programs on the VPN list (including selected
+  browsers) resolve through the VPN when they send DNS queries directly.
+  Protected sends almost all public DNS lookups through the VPN (keeping
+  local names, VPN servers and Direct list domains on local DNS), at the
+  cost that a VPN outage may also stop direct sites from loading — Astra
+  shows a timed warning when you turn it on. Changing this setting restarts
+  the VPN.
 - **IPv6** can be blocked.
 - Subscriptions and keys are kept by the service in `C:\ProgramData\Strelka`,
   which a regular user cannot read.

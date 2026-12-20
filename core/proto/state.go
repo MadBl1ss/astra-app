@@ -332,7 +332,7 @@ func DefaultSettings() Settings {
 		Guard:           true,
 		AllowLAN:        true,
 		IPv6:            IPv6Tunnel,
-		SmartDNS:        SmartDNSProtected,
+		SmartDNS:        SmartDNSSplit,
 		Failover:        false,
 		AutoUpdateSubs:  "12h",
 		LocalProxyPort:  0,

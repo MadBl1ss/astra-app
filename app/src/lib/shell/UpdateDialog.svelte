@@ -30,7 +30,9 @@
   });
 
   const share = $derived(u.total ? Math.min(1, u.got / u.total) : null);
-  const working = $derived(u.phase === 'download' || u.phase === 'verify' || u.phase === 'install');
+  const working = $derived(
+    u.phase === 'check' || u.phase === 'download' || u.phase === 'verify' || u.phase === 'install',
+  );
 </script>
 
 <Dialog {title} width={480} onclose={() => u.close()}>
@@ -42,6 +44,7 @@
     {:else if info}
       <p class="sub">
         {info.date ? t.released(dayMonth(info.date, Date.now()), app.version) : t.current(app.version)}
+        {#if u.phase === 'offer' && u.checking}<span> · {t.refreshing}</span>{/if}
       </p>
 
       {#if u.phase === 'offer' || u.phase === 'error'}
@@ -64,7 +67,13 @@
         <div class="progress" role="status">
           <div class="line">
             <span>
-              {u.phase === 'download' ? t.downloading : u.phase === 'verify' ? t.verifying : t.restarting}
+              {u.phase === 'check'
+                ? t.checking
+                : u.phase === 'download'
+                  ? t.downloading
+                  : u.phase === 'verify'
+                    ? t.verifying
+                    : t.restarting}
             </span>
             {#if u.phase === 'download'}
               <span class="num">{t.progress(bytes(u.got), u.total ? bytes(u.total) : null)}</span>
@@ -72,13 +81,13 @@
           </div>
           <div
             class="bar"
-            class:loose={share === null && u.phase === 'download'}
+            class:loose={u.phase === 'check' || (share === null && u.phase === 'download')}
             role="progressbar"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={u.phase === 'download' && share !== null ? Math.round(share * 100) : undefined}
           >
-            <span style:width="{u.phase === 'download' ? (share ?? 0.3) * 100 : 100}%"></span>
+            <span style:width="{u.phase === 'check' ? 30 : u.phase === 'download' ? (share ?? 0.3) * 100 : 100}%"></span>
           </div>
           {#if u.phase === 'install'}<p class="muted">{t.restartingNote}</p>{/if}
         </div>
