@@ -127,6 +127,25 @@ test('parseAstraDeepLink handles query, path, direct and encoded forms', () => {
     name: 'Мой VPN',
     kind: 'sub',
   });
+  assert.deepEqual(parseAstraDeepLink('astra://add/' + SUB + '%23%D0%9C%D0%BE%D0%B9%20VPN'), {
+    url: SUB,
+    name: 'Мой VPN',
+    kind: 'sub',
+  });
+  const backup = 'https://backup.example.com/sub/abc123';
+  assert.deepEqual(
+    parseAstraDeepLink('astra://add?url=' + enc(SUB + '#Мой VPN?fallback-url=' + backup)),
+    {
+      url: SUB + '#Мой VPN?fallback-url=' + backup,
+      name: 'Мой VPN',
+      kind: 'sub',
+    },
+  );
+  assert.deepEqual(unwrapSubLink(SUB + '#Мой VPN?fallback-url=' + backup), {
+    ok: true,
+    url: SUB,
+    name: 'Мой VPN',
+  });
   assert.deepEqual(parseAstraDeepLink('astra://add/' + enc(SUB)), {
     url: SUB,
     name: '',
@@ -205,12 +224,36 @@ test('detectClipboardLink recognizes valid VPN links and ignores noisy web URLs'
   assert.equal(gotServer.kind, 'server');
   assert.equal(gotServer.preview, 'vless · de.example.com');
 
-  // Ordinary websites, homepages, files, and plain text do not trigger hints.
+  // Legacy ss://BASE64(method:password@host:port) must never expose credentials in preview.
+  const secretPass = 'super-secret-pass-999';
+  const legacySs = 'ss://' + b64(`aes-256-gcm:${secretPass}@ss.example.com:8388`) + '#SS';
+  const gotLegacySs = detectClipboardLink(legacySs);
+  assert.ok(gotLegacySs);
+  assert.equal(gotLegacySs.kind, 'server');
+  assert.equal(gotLegacySs.preview, 'ss · ss.example.com');
+  assert.equal(gotLegacySs.preview.includes(secretPass), false);
+  const opaqueSs = 'ss://' + b64('not-an-at-token-secret') + '#Bad';
+  const gotOpaqueSs = detectClipboardLink(opaqueSs);
+  assert.ok(gotOpaqueSs);
+  assert.equal(gotOpaqueSs.preview, 'ss');
+
+  // Ordinary websites, homepages, private/LAN hosts, DoH URLs, encrypted app links, files, and plain text do not trigger hints.
   assert.equal(detectClipboardLink('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), null);
   assert.equal(detectClipboardLink('https://github.com/MadBl1ss/astra-app'), null);
+  assert.equal(detectClipboardLink('https://notion.so/workspace/page'), null);
+  assert.equal(detectClipboardLink('https://www.figma.com/file/abc123'), null);
   assert.equal(detectClipboardLink('https://panel.example.com/'), null);
   assert.equal(detectClipboardLink('https://cdn.example.com/photo.png'), null);
   assert.equal(detectClipboardLink('http://127.0.0.1:1420/?mock=ok'), null);
+  assert.equal(detectClipboardLink('http://127.0.0.2:3000/api'), null);
+  assert.equal(detectClipboardLink('http://192.168.1.1/admin'), null);
+  assert.equal(detectClipboardLink('http://10.0.0.1/status'), null);
+  assert.equal(detectClipboardLink('https://[::1]:8443/panel'), null);
+  assert.equal(detectClipboardLink('https://dns.adguard-dns.com/dns-query'), null);
+  assert.equal(detectClipboardLink('https://dns.nextdns.io/a1b2c3'), null);
+  assert.equal(detectClipboardLink('https://doh.example.com/dns-query'), null);
+  assert.equal(detectClipboardLink('happ://crypt5/QUJDREVG'), null);
+  assert.equal(detectClipboardLink('happ://crypt'), null);
   assert.equal(detectClipboardLink('happ://routing/onadd/' + b64('{}')), null);
   assert.equal(detectClipboardLink('просто текст'), null);
   assert.equal(detectClipboardLink(SUB + '\n' + SUB), null);

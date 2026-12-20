@@ -123,8 +123,9 @@
     inputmode="url"
     mono
     {error}
-    note={isSub ? (busy ? t.busySub : t.privacy) : (pasteNote ?? t.note)}
+    note={pasteNote ?? (isSub ? (busy ? t.busySub : t.privacy) : t.note)}
     disabled={busy}
+    onkeydown={() => (pasteNote = null)}
     onenter={submit}
   />
   {#if isSub}

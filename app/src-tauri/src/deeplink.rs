@@ -67,7 +67,7 @@ pub fn extract_from_argv<S: AsRef<str>>(args: &[S]) -> Option<String> {
 }
 
 fn normalize(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_start_matches('\u{FEFF}');
+    let trimmed = raw.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
     if trimmed
         .get(..SCHEME.len())
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SCHEME))
@@ -108,6 +108,11 @@ mod tests {
         assert_eq!(
             extract_from_argv(&args).as_deref(),
             Some("ASTRA://import/https://example.com/sub")
+        );
+        let bom_args = ["Astra.exe", "\u{FEFF} astra://add/https://example.com/sub "];
+        assert_eq!(
+            extract_from_argv(&bom_args).as_deref(),
+            Some("astra://add/https://example.com/sub")
         );
     }
 

@@ -234,7 +234,7 @@
   let working = $state(false);
 
   $effect(() => {
-    void importFlow.scanClipboard();
+    return importFlow.watchClipboard();
   });
 
   $effect(() => {
