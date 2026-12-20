@@ -44,8 +44,10 @@ import (
 //go:embed assets/template.json assets/rules/*.srs
 var assets embed.FS
 
-// The Clash API's names for the two modes; the template's rules carry them
-// as clash_mode.
+// The Clash API's names for the two modes. Both appear in the template's
+// clash_mode rules so sing-box always registers both in mode-list, even when
+// started with default_mode "Global" (otherwise switching to "Rule" at
+// runtime is silently ignored).
 const (
 	ClashRule   = "Rule"
 	ClashGlobal = "Global"

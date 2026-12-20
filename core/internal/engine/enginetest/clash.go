@@ -21,6 +21,7 @@ type fakeClash struct {
 	members   []string
 	now       string
 	mode      string
+	modeList  []string
 	tested    map[string]probe
 	closed    int  // how many times DELETE /connections was called
 	switching bool // a delayed selector write is still in flight
@@ -42,6 +43,31 @@ const SlowFail = 300 * time.Millisecond
 // DelayOf is the delay the fake reports for a server.
 func DelayOf(tag string) int { return 40 + 7*len(tag) }
 
+type fakeRule struct {
+	ClashMode string     `json:"clash_mode"`
+	Rules     []fakeRule `json:"rules"`
+}
+
+func collectClashModes(rules []fakeRule, dst *[]string) {
+	for _, r := range rules {
+		if r.ClashMode != "" && !containsString(*dst, r.ClashMode) {
+			*dst = append(*dst, r.ClashMode)
+		}
+		if len(r.Rules) > 0 {
+			collectClashModes(r.Rules, dst)
+		}
+	}
+}
+
+func containsString(list []string, s string) bool {
+	for _, item := range list {
+		if item == s {
+			return true
+		}
+	}
+	return false
+}
+
 func newFakeClash() *fakeClash {
 	fc := &fakeClash{mode: "Rule", tested: map[string]probe{}, scripts: map[string][]string{}, asked: map[string]int{}}
 	var cfg struct {
@@ -51,6 +77,12 @@ func newFakeClash() *fakeClash {
 			Outbounds []string `json:"outbounds"`
 			Default   string   `json:"default"`
 		} `json:"outbounds"`
+		Route struct {
+			Rules []fakeRule `json:"rules"`
+		} `json:"route"`
+		DNS struct {
+			Rules []fakeRule `json:"rules"`
+		} `json:"dns"`
 		Experimental struct {
 			ClashAPI struct {
 				DefaultMode string `json:"default_mode"`
@@ -75,6 +107,15 @@ func newFakeClash() *fakeClash {
 	if m := cfg.Experimental.ClashAPI.DefaultMode; m != "" {
 		fc.mode = m
 	}
+	// Mirror sing-box's clashmode.Manager: mode-list comes from clash_mode
+	// rules in route/dns plus default_mode if not already listed.
+	var modes []string
+	collectClashModes(cfg.Route.Rules, &modes)
+	collectClashModes(cfg.DNS.Rules, &modes)
+	if !containsString(modes, fc.mode) {
+		modes = append([]string{fc.mode}, modes...)
+	}
+	fc.modeList = modes
 	return fc
 }
 
@@ -201,15 +242,18 @@ func (fc *fakeClash) register(mux *http.ServeMux, secret string) {
 		reply(w, out)
 	})
 	handle("GET /configs", func(w http.ResponseWriter, _ *http.Request) {
-		reply(w, map[string]any{"mode": fc.mode, "mode-list": []string{"Rule", "Global"}})
+		reply(w, map[string]any{"mode": fc.mode, "mode-list": fc.modeList})
 	})
 	handle("PATCH /configs", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Mode string `json:"mode"`
 		}
 		json.NewDecoder(r.Body).Decode(&body)
-		if body.Mode == "Rule" || body.Mode == "Global" {
-			fc.mode = body.Mode
+		for _, m := range fc.modeList {
+			if strings.EqualFold(m, body.Mode) {
+				fc.mode = m
+				break
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})

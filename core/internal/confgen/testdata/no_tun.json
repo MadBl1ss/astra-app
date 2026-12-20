@@ -24,6 +24,10 @@
           "itdog-google-ai"
         ],
         "server": "dns-proxy"
+      },
+      {
+        "clash_mode": "Rule",
+        "server": "dns-direct"
       }
     ],
     "servers": [
@@ -198,6 +202,10 @@
           "itdog-inside",
           "itdog-google-ai"
         ]
+      },
+      {
+        "clash_mode": "Rule",
+        "outbound": "direct"
       }
     ]
   }

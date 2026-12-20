@@ -630,6 +630,49 @@ func TestSelectorMustConfirmChoice(t *testing.T) {
 	r.eventually("recovered", func() bool { return r.state().VPN.RouteSync == "" })
 }
 
+func TestModeSwitchesBothWaysWithoutRestart(t *testing.T) {
+	cases := []struct {
+		name       string
+		start      string
+		startClash string
+		other      string
+		otherClash string
+	}{
+		{"start_global", proto.ModeGlobal, "Global", proto.ModeRule, "Rule"},
+		{"start_rule", proto.ModeRule, "Rule", proto.ModeGlobal, "Global"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := startRig(t, newData(t), "ok")
+			r.call(proto.MethodModeSet, proto.ModeParams{Mode: tc.start}, nil)
+			r.call(proto.MethodVPNStart, nil, nil)
+			r.waitPhase(proto.PhaseOn)
+			r.eventually("initial route synced", func() bool {
+				return r.state().VPN.RouteSync == "" && r.fake().Mode == tc.startClash
+			})
+			pid := r.engine().PID
+
+			r.call(proto.MethodModeSet, proto.ModeParams{Mode: tc.other}, nil)
+			r.eventually("switched to other mode", func() bool {
+				s, f := r.state(), r.fake()
+				return s.VPN.RouteSync == "" && s.VPN.Mode == tc.other && f.Mode == tc.otherClash && f.Closed == 1
+			})
+			if r.engine().PID != pid || enginetest.Starts(r.paths.Data) != 1 {
+				t.Fatalf("mode switch restarted the engine: pid=%d want=%d starts=%d", r.engine().PID, pid, enginetest.Starts(r.paths.Data))
+			}
+
+			r.call(proto.MethodModeSet, proto.ModeParams{Mode: tc.start}, nil)
+			r.eventually("switched back to start mode", func() bool {
+				s, f := r.state(), r.fake()
+				return s.VPN.RouteSync == "" && s.VPN.Mode == tc.start && f.Mode == tc.startClash && f.Closed == 2
+			})
+			if r.engine().PID != pid || enginetest.Starts(r.paths.Data) != 1 {
+				t.Fatalf("mode switch back restarted the engine: pid=%d want=%d starts=%d", r.engine().PID, pid, enginetest.Starts(r.paths.Data))
+			}
+		})
+	}
+}
+
 func TestLegacyImport(t *testing.T) {
 	t.Run("recent", func(t *testing.T) { testLegacyImport(t, 24*time.Hour, "klex-NL") })
 	t.Run("expired", func(t *testing.T) { testLegacyImport(t, 31*24*time.Hour, "lider-DE") })
