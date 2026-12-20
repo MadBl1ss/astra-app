@@ -4,6 +4,8 @@
   import Button from '../components/Button.svelte';
   import Field from '../components/Field.svelte';
   import HomeVisualPicker from '../components/HomeVisualPicker.svelte';
+  import Icon from '../components/Icon.svelte';
+  import Popcard from '../components/Popcard.svelte';
   import Segments from '../components/Segments.svelte';
   import Select, { type SelectItem } from '../components/Select.svelte';
   import SettingRow from '../components/SettingRow.svelte';
@@ -160,6 +162,12 @@
     { value: 'tunnel', label: t.ipv6Tunnel },
     { value: 'block', label: t.ipv6Block },
   ] as const;
+
+  const smartDns = [
+    { value: 'split', label: t.smartDnsSplit },
+    { value: 'protected', label: t.smartDnsProtected },
+  ] as const;
+  const dnsSummary = `${t.smartDnsIntro} ${t.smartDnsSplit}. ${t.smartDnsSplitInfo} ${t.smartDnsProtected}. ${t.smartDnsRecommended}. ${t.smartDnsProtectedInfo}`;
 
   const updates = [
     { value: 'off', label: t.autoUpdateOff },
@@ -331,6 +339,29 @@
   <section>
     <h2>{t.network}</h2>
     <div class="card">
+      <SettingRow label={t.smartDns} note={t.smartDnsNote[shown.smartDns]} error={errors.smartDns}>
+        {#snippet children()}
+          <div class="seg2">
+            <Segments options={smartDns} value={shown.smartDns} label={t.smartDns} onchange={(v) => set('smartDns', v)} />
+          </div>
+          <Popcard width={396} summary={dnsSummary}>
+            {#snippet trigger(describedby)}
+              <button type="button" class="dns-help" aria-label={t.smartDnsHelp} aria-describedby={describedby}>
+                <Icon name="info" size={16} />
+              </button>
+            {/snippet}
+            {#snippet card()}
+              <span class="dns-tip">
+                <span>{t.smartDnsIntro}</span>
+                <strong>{t.smartDnsSplit}</strong>
+                <span>{t.smartDnsSplitInfo}</span>
+                <strong>{t.smartDnsProtected} <span>{t.smartDnsRecommended}</span></strong>
+                <span>{t.smartDnsProtectedInfo}</span>
+              </span>
+            {/snippet}
+          </Popcard>
+        {/snippet}
+      </SettingRow>
       <SettingRow label={t.wsl} note={t.wslNote} error={errors.routeWsl}>
         {#snippet children()}
           <Switch size="sm" label={t.wsl} checked={shown.routeWsl} onchange={(on) => set('routeWsl', on)} />
@@ -502,6 +533,38 @@
 
   .seg2 {
     width: 220px;
+  }
+
+  .dns-help {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-ctl);
+    background: transparent;
+    color: var(--muted);
+  }
+
+  .dns-help:is(:hover, :focus-visible) {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  .dns-tip {
+    display: grid;
+    gap: 2px;
+  }
+
+  .dns-tip strong {
+    margin-top: var(--s2);
+    font-weight: 600;
+  }
+
+  .dns-tip strong span {
+    margin-left: var(--s1);
+    color: var(--vpn);
   }
 
   .seg3 {

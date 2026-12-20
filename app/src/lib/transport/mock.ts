@@ -1042,6 +1042,9 @@ export class MockTransport implements Transport {
     if (port !== undefined && port !== 0 && !(Number.isInteger(port) && port >= 1024 && port <= 65535)) {
       throw new RpcError(ErrorCode.invalidParams, text.badPort);
     }
+    if (patch.smartDns !== undefined && patch.smartDns !== 'protected' && patch.smartDns !== 'split') {
+      throw new RpcError(ErrorCode.invalidParams, text.badSmartDns);
+    }
     const before = s.settings;
     s.settings = { ...s.settings, ...patch };
     s.guard.enabled = s.settings.guard;
@@ -1061,6 +1064,7 @@ export class MockTransport implements Transport {
     // These are baked into the engine's config.
     const rebuild =
       before.ipv6 !== s.settings.ipv6 ||
+      before.smartDns !== s.settings.smartDns ||
       before.localProxyPort !== s.settings.localProxyPort ||
       before.routeWsl !== s.settings.routeWsl;
     if (rebuild && s.vpn.phase === 'on') this.#start();

@@ -55,6 +55,7 @@ func (d *Daemon) planFor(p *profile.Profile, s proto.Settings, prev map[string]i
 		Selected:       p.Selected,
 		Mode:           p.Mode,
 		IPv6:           d.ipv6Mode(s.IPv6),
+		SmartDNS:       s.SmartDNS,
 		StrictRoute:    true, // a setting only if stage 04 finds it breaks something
 		RouteWSL:       s.RouteWSL,
 		LocalProxyPort: s.LocalProxyPort,
