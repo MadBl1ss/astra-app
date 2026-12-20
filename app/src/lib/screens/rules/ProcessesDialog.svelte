@@ -6,11 +6,15 @@
   import Icon from '../../components/Icon.svelte';
   import Loading from '../../components/Loading.svelte';
   import { ru } from '../../i18n/ru';
-  import type { ProcessInfo, RuleListName } from '../../proto';
+  import { matchesProcess, mergeProcesses, type ProcessItem } from '../../procs';
+  import type { RuleListName } from '../../proto';
+  import { enrichProcesses } from '../../shell/procs';
   import { daemon } from '../../store.svelte';
 
-  // Programs with windows, from the daemon. A click adds the program to the
-  // list the screen is on; the dialog stays open, so several can be added.
+  // Running programs from the daemon, enriched in the user's session with open
+  // window titles, human-readable exe descriptions, and real .exe icons. A
+  // click adds the process name (.exe) to the active rule list; the dialog
+  // stays open so several can be added in one go.
   let {
     list,
     listTitle,
@@ -27,26 +31,41 @@
   } = $props();
 
   const t = ru.processes;
-  let all = $state<ProcessInfo[] | null>(null);
+  let all = $state<ProcessItem[] | null>(null);
   let failed = $state<string | null>(null);
   let query = $state('');
+  let brokenIcons = $state<Set<string>>(new Set());
 
   $effect(() => {
-    daemon
-      .call('rules.processes')
-      .then((r) => (all = r.processes))
-      .catch((err: Error) => {
+    let alive = true;
+    void (async () => {
+      try {
+        const r = await daemon.call('rules.processes');
+        if (!alive) return;
+        const enriched = await enrichProcesses(r.processes);
+        if (!alive) return;
+        all = mergeProcesses(r.processes, enriched);
+      } catch (err) {
+        if (!alive) return;
         all = [];
-        failed = err.message;
-      });
+        failed = (err as Error).message;
+      }
+    })();
+    return () => {
+      alive = false;
+    };
   });
 
-  const shown = $derived(
-    (all ?? []).filter((p) => !query.trim() || `${p.name} ${p.path}`.toLowerCase().includes(query.trim().toLowerCase())),
-  );
+  function markBroken(key: string): void {
+    const next = new Set(brokenIcons);
+    next.add(key);
+    brokenIcons = next;
+  }
+
+  const shown = $derived((all ?? []).filter((p) => matchesProcess(p, query)));
 </script>
 
-<Dialog title={t.title} width={520} {onclose}>
+<Dialog title={t.title} width={560} {onclose}>
   <Field label={t.search} hideLabel icon="search" placeholder={t.search} bind:value={query} />
   <div class="box" data-list={list}>
     {#if all === null}
@@ -60,17 +79,28 @@
     {:else}
       <ul>
         {#each shown as p (p.path || p.name)}
+          {@const key = p.path || p.name}
           {@const inList = have.has(p.name.toLowerCase())}
+          {@const showExe = p.label.toLowerCase() !== p.name.toLowerCase()}
           <li>
             <button
               type="button"
               disabled={inList}
-              aria-label={inList ? `${p.name}: ${t.inList}` : t.addTo(p.name, listTitle)}
+              aria-label={inList ? `${p.label} (${p.name}): ${t.inList}` : t.addTo(`${p.label} (${p.name})`, listTitle)}
               onclick={() => onadd(p.name)}
             >
-              <span class="ico"><Icon name="app" size={16} /></span>
+              <span class="ico">
+                {#if p.icon && !brokenIcons.has(key)}
+                  <img src={p.icon} alt="" width="20" height="20" onerror={() => markBroken(key)} />
+                {:else}
+                  <Icon name="app" size={18} />
+                {/if}
+              </span>
               <span class="text">
-                <span class="name">{p.name}</span>
+                <span class="head">
+                  <span class="name" title={p.label}>{p.label}</span>
+                  {#if showExe}<span class="exe">{p.name}</span>{/if}
+                </span>
                 {#if p.path}<span class="path" title={p.path}>{p.path}</span>{/if}
               </span>
               {#if inList}<span class="mark"><Icon name="check" size={14} />{t.inList}</span>{:else}<Icon name="plus" size={15} />{/if}
@@ -87,7 +117,7 @@
 
 <style>
   .box {
-    height: min(340px, 52vh);
+    height: min(360px, 54vh);
     margin: 0 -6px;
     overflow-y: auto;
   }
@@ -103,8 +133,8 @@
     align-items: center;
     gap: 10px;
     width: 100%;
-    min-height: 42px;
-    padding: 4px 8px;
+    min-height: 46px;
+    padding: 5px 8px;
     border: 0;
     border-radius: var(--r-ctl);
     background: transparent;
@@ -124,13 +154,33 @@
   }
 
   .ico {
-    display: flex;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
     color: var(--muted);
+  }
+
+  .ico img {
+    display: block;
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    object-fit: contain;
   }
 
   .text {
     display: grid;
     flex: 1;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
     min-width: 0;
   }
 
@@ -139,6 +189,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .name {
+    min-width: 0;
+  }
+
+  .exe {
+    flex: none;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--fs-cap);
   }
 
   .path {

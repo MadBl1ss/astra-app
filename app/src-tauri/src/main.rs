@@ -12,10 +12,12 @@ mod bridge;
 mod clipboard;
 mod deeplink;
 mod legacy;
+mod procs;
 mod toasts;
 mod tray;
 mod update;
 
+use std::sync::Arc;
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
@@ -61,6 +63,7 @@ fn main() {
             bridge::daemon_retry,
             clipboard::clipboard_read,
             deeplink::deeplink_take,
+            procs::procs_enrich,
             tray::tray_set,
             tray::main_show,
             toasts::toasts_native,
@@ -76,6 +79,7 @@ fn main() {
             tray::build(app.handle())?;
             app.manage(bridge::start(app.handle().clone()));
             app.manage(deeplink::Pending::new(initial_deeplink));
+            app.manage(Arc::new(procs::Cache::default()));
             app.manage(update::Pending::default());
             // Made here rather than in tauri.conf.json, where a failure
             // could not be caught: without it toasts go to the system.
