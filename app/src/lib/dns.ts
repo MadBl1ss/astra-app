@@ -35,7 +35,7 @@ export function validateCustomDoh(raw: string): CustomDohResult {
     return { ok: false, reason: 'invalid' };
   }
   if (u.protocol !== 'https:') return { ok: false, reason: 'scheme' };
-  if (u.username || u.password || u.search || v.includes('?') || u.hash || v.includes('#')) {
+  if (u.username || u.password || u.search || v.includes('?') || u.hash || v.includes('#') || v.includes('\\')) {
     return { ok: false, reason: 'invalid' };
   }
 
@@ -79,13 +79,17 @@ function validIpv6(ip: string): boolean {
 
 function isLoopbackOrUnspecifiedV6(ip: string): boolean {
   const clean = ip.replace(/^0+/, '');
-  return ip === '::' || ip === '::1' || clean === ':1' || /^0(:0)*$/.test(ip);
+  if (ip === '::' || ip === '::1' || clean === ':1' || /^0(:0)*$/.test(ip)) return true;
+  // IPv4-mapped IPv6 loopback (127.0.0.0/8 -> ::ffff:7f00:0..7fff:ffff) and unspecified (0.0.0.0).
+  return /^::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0+:0+|127\..+|0\.0\.0\.0)$/i.test(ip);
 }
 
 function validHostname(host: string): boolean {
   if (host.length > 253 || !host.includes('.')) return false;
   if (host.startsWith('.') || host.endsWith('.')) return false;
   const labels = host.split('.');
+  const tld = labels[labels.length - 1] ?? '';
+  if (/^\d+$/.test(tld)) return false;
   return labels.every(
     (label) =>
       label.length > 0 &&

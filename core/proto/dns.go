@@ -34,6 +34,9 @@ func ParseDNSServer(raw string) (DNSConfig, bool) {
 	if len(raw) == 0 || len(raw) > maxDNSServerLen {
 		return DNSConfig{}, false
 	}
+	if strings.ContainsAny(raw, "?#\\") {
+		return DNSConfig{}, false
+	}
 	for _, r := range raw {
 		if r <= 0x20 || r == 0x7f {
 			return DNSConfig{}, false
@@ -93,7 +96,8 @@ func validDNSHostname(host string) bool {
 	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
 		return false
 	}
-	for _, label := range strings.Split(host, ".") {
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
 		if len(label) == 0 || len(label) > 63 {
 			return false
 		}
@@ -108,5 +112,15 @@ func validDNSHostname(host string) bool {
 			}
 		}
 	}
-	return true
+	// Reject all-numeric TLDs (e.g. octal/shorthand IPv4 like 0177.0.0.1 or
+	// 127.1 that net.ParseIP does not recognize as literal IPs).
+	tld := labels[len(labels)-1]
+	allDigits := true
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < '0' || tld[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	return !allDigits
 }
