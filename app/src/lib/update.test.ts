@@ -30,6 +30,7 @@ const {
   WAKE_SETTLE_MS,
   WAKE_TICK_MS,
   compareVersion,
+  parseReleaseNotes,
 } = await import('./update.ts');
 
 interface Scheduled {
@@ -312,7 +313,7 @@ test('focusing an open stale dialog updates it in place and marks the new versio
   ctrl.dispose();
 });
 
-test('show() refreshes a stale offer in place', async () => {
+test('show() refreshes an offer older than INSTALL_STALE_MS in place', async () => {
   const { clock, ctrl } = makeHarness('0.2.0');
   let latest: UpdateInfo | null = offer('0.2.1');
   const source: UpdateSource = {
@@ -327,7 +328,7 @@ test('show() refreshes a stale offer in place', async () => {
   await clock.advance(FIRST_CHECK_MS);
   ctrl.close();
 
-  await clock.jump(OFFER_STALE_MS + 10_000);
+  await clock.jump(INSTALL_STALE_MS + 5_000);
   latest = offer('0.2.4');
   ctrl.show();
   assert.equal(ctrl.open, true);
@@ -578,4 +579,26 @@ test('compareVersion handles semver ordering and prereleases', () => {
   assert.equal(compareVersion('0.2.4', '0.2.4-rc.1'), 1);
   assert.equal(compareVersion('0.2.4-rc.2', '0.2.4-rc.10'), -1);
   assert.equal(compareVersion('0.2.0', '0.2.4'), -1);
+});
+
+test('parseReleaseNotes joins wrapped indented bullet lines into one item', () => {
+  const raw = [
+    '- Первый пункт, который перенесён',
+    '  на вторую строку и на',
+    '  третью строку.',
+    '- Второй пункт одной строкой.',
+    '',
+    'Обычный абзац после пустой строки.',
+  ].join('\n');
+  assert.deepEqual(parseReleaseNotes(raw), [
+    { item: true, text: 'Первый пункт, который перенесён на вторую строку и на третью строку.' },
+    { item: true, text: 'Второй пункт одной строкой.' },
+    { item: false, text: 'Обычный абзац после пустой строки.' },
+  ]);
+  // Unindented plain lines (no bullet prefix) stay separate paragraphs.
+  assert.deepEqual(parseReleaseNotes('Строка 1.\nСтрока 2.'), [
+    { item: false, text: 'Строка 1.' },
+    { item: false, text: 'Строка 2.' },
+  ]);
+  assert.deepEqual(parseReleaseNotes('   \n\n  '), []);
 });

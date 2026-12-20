@@ -103,6 +103,41 @@ export const PENDING_KEY = 'strelka.update.pending';
 
 type CheckResult = { ok: true; available: UpdateInfo | null } | { ok: false; error: string };
 
+export interface NoteLine {
+  item: boolean;
+  text: string;
+}
+
+/**
+ * Turns release notes from CHANGELOG.md / latest.json into paragraphs and list
+ * items. Hard-wrapped indented continuation lines are joined onto their item
+ * with a single space instead of breaking one sentence into separate blocks.
+ */
+export function parseReleaseNotes(raw: string): NoteLine[] {
+  const out: NoteLine[] = [];
+  let active: NoteLine | null = null;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      active = null;
+      continue;
+    }
+    const bullet = trimmed.match(/^[-*•]\s+(.*)$/);
+    if (bullet) {
+      active = { item: true, text: bullet[1]!.replace(/\s+/g, ' ').trim() };
+      out.push(active);
+      continue;
+    }
+    if (active && /^\s+/.test(line)) {
+      active.text = `${active.text} ${trimmed.replace(/\s+/g, ' ')}`;
+      continue;
+    }
+    active = { item: false, text: trimmed.replace(/\s+/g, ' ') };
+    out.push(active);
+  }
+  return out;
+}
+
 /**
  * Compares two SemVer strings (`0.2.4` > `0.2.1`, `0.2.10` > `0.2.2`,
  * release > prerelease). Falls back to lexical comparison for non-semver input.
@@ -380,11 +415,11 @@ export class UpdateController {
   show(): void {
     if (!this.#busy() && this.phase !== 'error') this.phase = 'offer';
     this.open = true;
-    if (this.phase === 'offer' && this.available && this.#isOfferFresh()) {
+    if (this.phase === 'offer' && this.available && this.#isInstallFresh()) {
       this.#env.storage.set(SHOWN_KEY, this.available.version);
     }
     this.#emit();
-    if (!this.#busy() && this.available && !this.#isOfferFresh()) {
+    if (!this.#busy() && this.available && !this.#isInstallFresh()) {
       void this.check();
     }
   }

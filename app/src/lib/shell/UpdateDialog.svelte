@@ -4,7 +4,7 @@
   import Icon from '../components/Icon.svelte';
   import { bytes, dayMonth } from '../format';
   import { ru } from '../i18n/ru';
-  import { updates } from '../update.svelte';
+  import { parseReleaseNotes, updates } from '../update.svelte';
   import { app } from '../version';
 
   // The offer of a new version, its download and the start after it, in one
@@ -20,14 +20,9 @@
     return info ? t.title(info.version) : t.missedTitle;
   });
 
-  // The notes of a release are a few plain lines; "- " starts a list item.
-  const notes = $derived.by(() => {
-    const lines = (info?.notes ?? '')
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    return lines.map((l) => ({ item: /^[-*•]\s+/.test(l), text: l.replace(/^[-*•]\s+/, '') }));
-  });
+  // Release notes may have hard-wrapped lines from CHANGELOG.md; join indented
+  // continuation lines back onto their list item or paragraph.
+  const notes = $derived(parseReleaseNotes(info?.notes ?? ''));
 
   const share = $derived(u.total ? Math.min(1, u.got / u.total) : null);
   const working = $derived(
@@ -35,7 +30,7 @@
   );
 </script>
 
-<Dialog {title} width={480} onclose={() => u.close()}>
+<Dialog {title} width={560} onclose={() => u.close()}>
   {#snippet children()}
     {#if u.phase === 'done'}
       <p>{t.doneBody}</p>
@@ -125,25 +120,31 @@
 
   .notes {
     display: grid;
-    gap: 6px;
-    max-height: 200px;
-    padding: 10px 12px;
+    gap: 10px;
+    max-height: min(340px, 48vh);
+    padding: 12px 14px;
     overflow-y: auto;
     border: 1px solid var(--line);
     border-radius: var(--r-ctl);
     background: var(--bg);
+    line-height: 1.5;
     user-select: text;
+  }
+
+  .notes:focus-visible {
+    outline: none;
+    border-color: var(--muted);
   }
 
   .notes .item {
     position: relative;
-    padding-left: 14px;
+    padding-left: 16px;
   }
 
   .notes .item::before {
     content: '';
     position: absolute;
-    top: 0.6em;
+    top: 0.62em;
     left: 2px;
     width: 4px;
     height: 4px;

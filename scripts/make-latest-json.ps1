@@ -46,19 +46,32 @@ $name = Split-Path -Leaf $Installer
 if (-not $BaseUrl) { $BaseUrl = "https://github.com/MadBl1ss/astra-app/releases/download/v$Version" }
 if (-not $Out) { $Out = Join-Path (Split-Path -Parent $Installer) 'latest.json' }
 
-# The notes of this version from CHANGELOG.md.
+# The notes of this version from CHANGELOG.md. Unwrap hard-wrapped indented
+# continuation lines so older installed copies (which split notes on every
+# newline) also render each bullet as one flowing paragraph.
 $notes = $Notes
 $changelog = Join-Path $root 'CHANGELOG.md'
 if (-not $notes -and (Test-Path -LiteralPath $changelog)) {
     $inside = $false
-    $taken = foreach ($line in Get-Content -Encoding UTF8 -LiteralPath $changelog) {
+    $joined = [Collections.Generic.List[string]]::new()
+    foreach ($line in Get-Content -Encoding UTF8 -LiteralPath $changelog) {
         if ($line -match '^##\s+v?([0-9][^\s]*)') {
             $inside = ($Matches[1] -eq $Version)
             continue
         }
-        if ($inside) { $line }
+        if (-not $inside) { continue }
+        $trimmed = $line.Trim()
+        if (-not $trimmed) {
+            if ($joined.Count -gt 0 -and $joined[$joined.Count - 1] -ne '') { $joined.Add('') }
+            continue
+        }
+        if ($joined.Count -gt 0 -and $joined[$joined.Count - 1] -ne '' -and $line -match '^\s+' -and $trimmed -notmatch '^[-*•]\s+') {
+            $joined[$joined.Count - 1] = "$($joined[$joined.Count - 1]) $trimmed"
+        } else {
+            $joined.Add($trimmed)
+        }
     }
-    $notes = (($taken -join "`n").Trim())
+    $notes = (($joined -join "`n").Trim())
 }
 if (-not $notes) { Write-Warning "В CHANGELOG.md нет раздела «## $Version»: описание выпуска будет пустым." }
 
