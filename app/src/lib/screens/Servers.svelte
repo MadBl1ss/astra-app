@@ -10,7 +10,9 @@
   import Empty from '../components/Empty.svelte';
   import Field from '../components/Field.svelte';
   import Hint from '../components/Hint.svelte';
+  import Icon from '../components/Icon.svelte';
   import type { MenuItem } from '../components/Menu.svelte';
+  import { importFlow } from '../deeplink.svelte';
   import { ru } from '../i18n/ru';
   import { prefs, TAG_TONES } from '../prefs.svelte';
   import type { Server, State, Sub } from '../proto';
@@ -222,7 +224,7 @@
   // ---- dialogs ----
 
   type DialogState =
-    | { kind: 'add' }
+    | { kind: 'add'; initialLink?: string; initialName?: string; fromDeepLink?: boolean; nonce?: number }
     | { kind: 'rename'; sub: Sub; name: string; error: string | null }
     | { kind: 'removeSub'; sub: Sub }
     | { kind: 'removeServer'; server: Server }
@@ -230,6 +232,25 @@
     | null;
   let dialog = $state<DialogState>(null);
   let working = $state(false);
+
+  $effect(() => {
+    void importFlow.scanClipboard();
+  });
+
+  $effect(() => {
+    const p = importFlow.pending;
+    if (!p) return;
+    untrack(() => {
+      importFlow.consumePending(p.id);
+      dialog = { kind: 'add', initialLink: p.url, initialName: p.name, fromDeepLink: true, nonce: p.id };
+    });
+  });
+
+  function openClipboardHint(): void {
+    const cand = importFlow.takeHint();
+    if (!cand) return;
+    dialog = { kind: 'add', initialLink: cand.url, initialName: cand.name, fromDeepLink: false, nonce: Date.now() };
+  }
 
   async function rename(): Promise<void> {
     if (dialog?.kind !== 'rename') return;
@@ -345,6 +366,21 @@
     </p>
   {/if}
 
+  {#if importFlow.hint && !dialog}
+    {@const hint = importFlow.hint}
+    <div class="clip-hint" role="region" aria-label={hint.kind === 'server' ? t.clipboardServer : t.clipboardSub}>
+      <span class="clip-ico"><Icon name="clipboard" size={16} /></span>
+      <span class="clip-text">
+        <span class="clip-title">{hint.kind === 'server' ? t.clipboardServer : t.clipboardSub}</span>
+        <span class="clip-preview">{hint.preview}</span>
+      </span>
+      <Button icon="plus" onclick={openClipboardHint}>{t.clipboardOpen}</Button>
+      <button type="button" class="clip-close" aria-label={t.clipboardDismiss} onclick={() => importFlow.dismissHint()}>
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+  {/if}
+
   <div class="list" onpointermove={moveDrag} onpointerup={endDrag} onpointercancel={endDrag} role="presentation">
     {#if empty}
       <Empty icon="servers" title={t.empty} text={t.emptyText}>
@@ -425,7 +461,14 @@
 </div>
 
 {#if dialog?.kind === 'add'}
-  <AddDialog onclose={() => (dialog = null)} onadded={added} />
+  <AddDialog
+    initialLink={dialog.initialLink}
+    initialName={dialog.initialName}
+    fromDeepLink={dialog.fromDeepLink}
+    nonce={dialog.nonce}
+    onclose={() => (dialog = null)}
+    onadded={added}
+  />
 {:else if dialog?.kind === 'speed'}
   <SpeedDialog state={s} preset={dialog.preset} picked={dialog.picked} sub={dialog.sub} autostart={dialog.autostart} onclose={() => (dialog = null)} />
 {:else if dialog?.kind === 'rename'}
@@ -654,5 +697,61 @@
 
   .body {
     color: var(--muted);
+  }
+
+  .clip-hint {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    margin: var(--s2) 0 var(--s1);
+    padding: 8px 10px 8px 12px;
+    border: 1px solid color-mix(in srgb, var(--vpn) 35%, var(--line));
+    border-radius: var(--r-card);
+    background: color-mix(in srgb, var(--vpn) 6%, var(--surface));
+    animation: drop var(--slow) ease-out;
+  }
+
+  .clip-ico {
+    display: flex;
+    color: var(--vpn);
+  }
+
+  .clip-text {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    min-width: 0;
+  }
+
+  .clip-title {
+    font-weight: 500;
+  }
+
+  .clip-preview {
+    overflow: hidden;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--fs-cap);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .clip-close {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-ctl);
+    background: transparent;
+    color: var(--muted);
+  }
+
+  .clip-close:hover {
+    background: var(--surface-2);
+    color: var(--text);
   }
 </style>

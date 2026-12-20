@@ -20,7 +20,7 @@ const SERVER_SCHEMES = new Set([
 ]);
 const LINK_PARAMS = ['url', 'link', 'sub', 'config', 'redirect', 'redirect_to'];
 const APP_NAMES: Record<string, string> = {
-  happ: 'Happ', incy: 'INCY', v2raytun: 'v2RayTun', hiddify: 'Hiddify',
+  astra: 'Astra', happ: 'Happ', incy: 'INCY', v2raytun: 'v2RayTun', hiddify: 'Hiddify',
   streisand: 'Streisand', v2rayng: 'v2rayNG', karing: 'Karing',
 };
 const appName = (scheme: string): string => APP_NAMES[scheme] ?? scheme;

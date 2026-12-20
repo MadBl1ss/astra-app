@@ -59,7 +59,7 @@ var serverSchemes = map[string]bool{
 var linkParams = []string{"url", "link", "sub", "config", "redirect", "redirect_to"}
 
 var appNames = map[string]string{
-	"happ": "Happ", "incy": "INCY", "v2raytun": "v2RayTun", "hiddify": "Hiddify",
+	"astra": "Astra", "happ": "Happ", "incy": "INCY", "v2raytun": "v2RayTun", "hiddify": "Hiddify",
 	"streisand": "Streisand", "v2rayng": "v2rayNG", "karing": "Karing",
 }
 

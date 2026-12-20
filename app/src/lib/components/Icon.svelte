@@ -48,6 +48,8 @@
     crown: 'M3.500 7l3.500 3L10 4.500 13 10l3.500-3L15 14.500H5zM5 16.500h10',
     // A shield with a tick: steady over days.
     steady: 'M10 2.500l6 2.700v4.300c0 3.400-2.400 6-6 7.500-3.600-1.500-6-4.100-6-7.500V5.200zM7.200 10l2 2 3.800-4',
+    clipboard:
+      'M7.5 3h5a1 1 0 011 1v1.5a1 1 0 01-1 1h-5a1 1 0 01-1-1V4a1 1 0 011-1zM6.5 4.5h-1A1.5 1.5 0 004 6v9.5A1.5 1.5 0 005.5 17h9a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5h-1',
   } as const;
 
   export type IconName = keyof typeof paths;

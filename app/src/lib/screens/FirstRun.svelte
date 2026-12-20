@@ -1,13 +1,16 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import Button from '../components/Button.svelte';
   import Field from '../components/Field.svelte';
   import Icon from '../components/Icon.svelte';
   import Mark from '../components/Mark.svelte';
+  import { importFlow } from '../deeplink.svelte';
   import { ru } from '../i18n/ru';
   import type { BrowserInfo, LegacyFolder, LegacyImportResult } from '../proto';
+  import { readClipboardText } from '../shell/clipboard';
   import { oldTrayAutostart, oldTrayAutostartOff } from '../shell/oldtray';
   import { daemon } from '../store.svelte';
-  import { linkKind } from '../sublink';
+  import { cleanLinkInput, linkKind, parseAstraDeepLink } from '../sublink';
   import BrowserTiles from './rules/BrowserTiles.svelte';
 
   // First-run onboarding: step 1 adds a subscription (or migrates an old
@@ -20,7 +23,9 @@
 
   let stage = $state<'sub' | 'browsers'>('sub');
   let link = $state('');
+  let fromDeepLink = $state(false);
   let error = $state<string | null>(null);
+  let pasteNote = $state<string | null>(null);
   let step = $state<'idle' | 'adding' | 'saving' | 'starting'>('idle');
   let addedNote = $state<string | null>(null);
 
@@ -59,7 +64,45 @@
         // Without browser detection step 2 is simply skipped.
       });
     void oldTrayAutostart().then((v) => (trayAtLogin = v));
+    void importFlow.scanClipboard();
   });
+
+  $effect(() => {
+    const p = importFlow.pending;
+    if (!p) return;
+    untrack(() => {
+      importFlow.consumePending(p.id);
+      stage = 'sub';
+      imported = null;
+      link = p.url;
+      fromDeepLink = true;
+      error = null;
+      pasteNote = null;
+    });
+  });
+
+  async function pasteFromClipboard(): Promise<void> {
+    error = null;
+    pasteNote = null;
+    const raw = await readClipboardText(true);
+    const cleaned = raw ? cleanLinkInput(raw) : '';
+    if (!cleaned) {
+      pasteNote = ru.addDialog.clipboardEmpty;
+      return;
+    }
+    const deep = parseAstraDeepLink(cleaned);
+    link = deep ? deep.url : cleaned;
+    importFlow.markSeen(cleaned);
+    importFlow.markSeen(link);
+  }
+
+  function useClipboardHint(): void {
+    const cand = importFlow.takeHint();
+    if (!cand) return;
+    link = cand.url;
+    error = null;
+    pasteNote = null;
+  }
 
   // The old tray kills every sing-box and xray by name when it starts, the
   // new one's included. While it runs or starts at logon, the new VPN is not
@@ -123,9 +166,11 @@
     try {
       if (kind === 'sub') {
         const res = await daemon.call('subs.add', { url: value });
+        importFlow.markSeen(value);
         addedNote = t.subAdded(res.servers);
       } else {
         await daemon.call('subs.addLink', { link: value });
+        importFlow.markSeen(value);
         addedNote = t.linkAdded;
       }
     } catch (err) {
@@ -317,6 +362,12 @@
 
       {#if !imported}
         <p class="lead">{t.lead}</p>
+        {#if fromDeepLink}
+          <p class="hint-card">
+            <Icon name="link" size={15} />
+            <span>{ru.addDialog.deepLinkNote}</span>
+          </p>
+        {/if}
         <form
           onsubmit={(event) => {
             event.preventDefault();
@@ -331,14 +382,41 @@
             inputmode="url"
             mono
             icon="link"
-            note={linkKind(link) === 'sub' ? ru.addDialog.privacy : null}
+            note={linkKind(link) === 'sub' ? ru.addDialog.privacy : pasteNote}
             {error}
             disabled={busy}
-          />
+          >
+            {#snippet trail()}
+              <button
+                type="button"
+                class="paste-inline"
+                title={ru.addDialog.paste}
+                disabled={busy}
+                onclick={pasteFromClipboard}
+              >
+                <Icon name="clipboard" size={14} />
+                <span>{t.paste}</span>
+              </button>
+            {/snippet}
+          </Field>
           <Button type="submit" icon={browsers.length > 0 ? 'check' : 'power'} busy={step !== 'idle'} disabled={legacyStep !== 'idle'}>
             {step === 'adding' ? t.adding : step === 'starting' ? t.starting : browsers.length > 0 ? t.next : t.connect}
           </Button>
         </form>
+        {#if importFlow.hint && !link.trim()}
+          {@const hint = importFlow.hint}
+          <div class="clip-hint" role="region" aria-label={hint.kind === 'server' ? ru.servers.clipboardServer : ru.servers.clipboardSub}>
+            <span class="clip-ico"><Icon name="clipboard" size={15} /></span>
+            <span class="clip-text">
+              <span class="clip-title">{hint.kind === 'server' ? ru.servers.clipboardServer : ru.servers.clipboardSub}</span>
+              <span class="clip-preview">{hint.preview}</span>
+            </span>
+            <Button variant="ghost" onclick={useClipboardHint}>{t.clipboardUse}</Button>
+            <button type="button" class="clip-close" aria-label={ru.servers.clipboardDismiss} onclick={() => importFlow.dismissHint()}>
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+        {/if}
       {/if}
 
       <button type="button" class="skip" disabled={busy} onclick={ondone}>{t.skip}</button>
@@ -688,6 +766,81 @@
   }
 
   .skip:hover:not(:disabled) {
+    color: var(--text);
+  }
+
+  .paste-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 23px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: calc(var(--r-ctl) - 2px);
+    background: transparent;
+    color: var(--muted);
+    font-size: var(--fs-cap);
+    white-space: nowrap;
+  }
+
+  .paste-inline:hover:not(:disabled) {
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  .clip-hint {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    width: 100%;
+    padding: 7px 8px 7px 12px;
+    border: 1px solid color-mix(in srgb, var(--vpn) 35%, var(--line));
+    border-radius: var(--r-ctl);
+    background: color-mix(in srgb, var(--vpn) 6%, var(--surface));
+  }
+
+  .clip-ico {
+    display: flex;
+    color: var(--vpn);
+  }
+
+  .clip-text {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    min-width: 0;
+  }
+
+  .clip-title {
+    font-size: var(--fs-cap);
+    font-weight: 500;
+  }
+
+  .clip-preview {
+    overflow: hidden;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--fs-cap);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .clip-close {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-ctl);
+    background: transparent;
+    color: var(--muted);
+  }
+
+  .clip-close:hover {
+    background: var(--surface-2);
     color: var(--text);
   }
 </style>

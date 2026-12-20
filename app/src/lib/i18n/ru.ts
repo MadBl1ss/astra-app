@@ -323,6 +323,10 @@ export const ru = {
     moved: (name: string, place: number) => `${name}: ${place}-й в избранном`,
     measure: (name: string) => `Замерить скорость: ${name}`,
     measuring: 'замеряю скорость',
+    clipboardSub: 'В буфере обмена ссылка подписки',
+    clipboardServer: 'В буфере обмена ссылка сервера',
+    clipboardOpen: 'Добавить…',
+    clipboardDismiss: 'Скрыть подсказку',
   },
 
   rating: {
@@ -429,6 +433,9 @@ export const ru = {
     busySub: 'Скачиваю подписку. Это может занять до полуминуты.',
     cancel: 'Отмена',
     empty: 'Вставь ссылку.',
+    paste: 'Вставить из буфера',
+    clipboardEmpty: 'В буфере обмена нет текста.',
+    deepLinkNote: 'Открыто по ссылке astra:// — проверь адрес и нажми «Добавить».',
   },
 
   renameDialog: {
@@ -762,6 +769,8 @@ export const ru = {
       n > 0 ? `Подключить (${n} ${plural(n, ['браузер', 'браузера', 'браузеров'])})` : 'Подключить VPN',
     browsersDone: 'Готово',
     browsersSaving: 'Сохраняю выбор…',
+    paste: 'Вставить',
+    clipboardUse: 'Подставить',
   },
 
   protectedDnsDialog: {
