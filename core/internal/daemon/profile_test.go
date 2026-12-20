@@ -498,6 +498,60 @@ func TestXrayHelperRunsForItsServers(t *testing.T) {
 	waitGone(t, newX)
 }
 
+func TestSmartDNSDefaultsOnInstallAndUpgrade(t *testing.T) {
+	for _, tc := range []struct{ name, settings string }{
+		{"fresh", ""},
+		{"upgrade", `{"routeWsl":false}`},
+		{"unknown", `{"routeWsl":false,"smartDns":"unknown"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := emptyData(t)
+			if tc.settings != "" {
+				if err := os.WriteFile(paths.SettingsFile(), []byte(tc.settings), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := startRig(t, paths, "ok")
+			if s := r.last.Settings; s.SmartDNS != proto.SmartDNSProtected || s.RouteWSL != (tc.settings == "") {
+				t.Fatalf("настройки при запуске: %+v", s)
+			}
+		})
+	}
+}
+
+func TestSmartDNSSwitchRebuildsConfigAndPersists(t *testing.T) {
+	paths := newData(t)
+	r := startRig(t, paths, "ok")
+	r.call(proto.MethodVPNStart, nil, nil)
+	r.waitPhase(proto.PhaseOn)
+
+	for _, tc := range []struct{ mode, server string }{
+		{proto.SmartDNSSplit, "dns-direct"},
+		{proto.SmartDNSProtected, "dns-proxy"},
+	} {
+		patch := map[string]any{"patch": map[string]string{"smartDns": tc.mode}}
+		r.call(proto.MethodSettingsSet, patch, nil)
+		r.waitPhase(proto.PhaseStarting)
+		r.waitPhase(proto.PhaseOn)
+		cfg, err := os.ReadFile(paths.RunConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule := testjson.Find(cfg, "dns.rules", "clash_mode", "Rule")
+		if r.last.Settings.SmartDNS != tc.mode || testjson.Get(rule, "server") != tc.server || testjson.Get(cfg, "dns.final") != tc.server {
+			t.Fatalf("smartDns=%s: %s", tc.mode, testjson.Get(cfg, "dns"))
+		}
+		r.shutdown()
+		r = startRig(t, paths, "ok")
+		if got := r.last.Settings.SmartDNS; got != tc.mode {
+			t.Fatalf("после перезапуска smartDns=%q, ожидалось %q", got, tc.mode)
+		}
+		if r.last.VPN.Phase != proto.PhaseOn {
+			r.waitPhase(proto.PhaseOn)
+		}
+	}
+}
+
 func TestSettingsArePersistedAndRebuildTheConfig(t *testing.T) {
 	paths := newData(t)
 	r := startRig(t, paths, "ok")

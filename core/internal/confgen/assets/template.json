@@ -30,6 +30,29 @@
         "server": "dns-proxy"
       },
       {
+        "_strelka": "smart-local",
+        "preferred_by": "dns-direct",
+        "server": "dns-direct"
+      },
+      {
+        "_strelka": "smart-local",
+        "domain_suffix": [
+          "localhost",
+          "lan",
+          "home.arpa",
+          "10.in-addr.arpa",
+          "127.in-addr.arpa",
+          "168.192.in-addr.arpa",
+          "c.f.ip6.arpa",
+          "d.f.ip6.arpa"
+        ],
+        "domain_regex": [
+          "^[^.]+$",
+          "(^|\\.)(1[6-9]|2[0-9]|3[01])\\.172\\.in-addr\\.arpa$"
+        ],
+        "server": "dns-direct"
+      },
+      {
         "rule_set": "vpn-dns",
         "server": "dns-proxy"
       },
@@ -63,11 +86,12 @@
         "server": "dns-proxy"
       },
       {
+        "_strelka": "smart-default",
         "clash_mode": "Rule",
-        "server": "dns-direct"
+        "server": "dns-proxy"
       }
     ],
-    "final": "dns-direct",
+    "final": "dns-proxy",
     "strategy": "ipv4_only"
   },
   "inbounds": [

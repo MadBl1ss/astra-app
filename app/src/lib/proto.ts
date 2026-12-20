@@ -236,6 +236,7 @@ export interface Settings {
   guard: boolean;
   allowLan: boolean;
   ipv6: 'tunnel' | 'block';
+  smartDns: 'protected' | 'split';
   failover: boolean;
   autoUpdateSubs: 'off' | '6h' | '12h' | '24h';
   localProxyPort: number;

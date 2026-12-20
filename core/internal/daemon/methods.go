@@ -441,6 +441,9 @@ func cleanSettings(s proto.Settings) proto.Settings {
 	if s.IPv6 != proto.IPv6Tunnel && s.IPv6 != proto.IPv6Block {
 		s.IPv6 = def.IPv6
 	}
+	if s.SmartDNS != proto.SmartDNSProtected && s.SmartDNS != proto.SmartDNSSplit {
+		s.SmartDNS = def.SmartDNS
+	}
 	if _, ok := autoUpdateEvery(s.AutoUpdateSubs); !ok {
 		s.AutoUpdateSubs = def.AutoUpdateSubs
 	}
@@ -497,6 +500,11 @@ func (d *Daemon) settingsSet(c rpcCall) (any, *proto.Error) {
 			err = json.Unmarshal(raw, &next.AllowLAN)
 		case "ipv6":
 			err = json.Unmarshal(raw, &next.IPv6)
+		case "smartDns":
+			// Decode into a fresh value so JSON null also fails validation.
+			var mode string
+			err = json.Unmarshal(raw, &mode)
+			next.SmartDNS = mode
 		case "failover":
 			err = json.Unmarshal(raw, &next.Failover)
 		case "autoUpdateSubs":
@@ -520,7 +528,7 @@ func (d *Daemon) settingsSet(c rpcCall) (any, *proto.Error) {
 	}
 	// A value cleanSettings would have to replace is a value to refuse.
 	if cleaned := cleanSettings(next); cleaned != next {
-		for _, key := range []string{"notify", "ipv6", "autoUpdateSubs", "localProxyPort"} {
+		for _, key := range []string{"notify", "ipv6", "smartDns", "autoUpdateSubs", "localProxyPort"} {
 			if _, sent := patch[key]; sent {
 				return nil, bad(key)
 			}
@@ -546,7 +554,8 @@ func (d *Daemon) settingsSet(c rpcCall) (any, *proto.Error) {
 		d.autoPlace(time.Now())
 	}
 	// These are baked into the engine's config.
-	if next.IPv6 != prev.IPv6 || next.LocalProxyPort != prev.LocalProxyPort || next.RouteWSL != prev.RouteWSL {
+	if next.IPv6 != prev.IPv6 || next.SmartDNS != prev.SmartDNS ||
+		next.LocalProxyPort != prev.LocalProxyPort || next.RouteWSL != prev.RouteWSL {
 		d.acted()
 		d.applyPlanChange("изменились настройки сети")
 	}

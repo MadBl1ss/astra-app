@@ -109,9 +109,13 @@ WhatsApp, Discord и Spotify сразу идут через VPN.
 - **Замок (kill switch)** на Windows Filtering Platform. Переключатель
   задаёт, включать ли защиту вместе с VPN. Если Windows не смогла применить
   защиту, VPN может работать без неё. Astra покажет предупреждение.
-- **DNS и IPv6.** Маршрут зависит от режима и правил. Для прямых направлений
-  и адресов VPN-серверов может использоваться локальный DNS. IPv6 можно
-  заблокировать.
+- **DNS в режиме «Смарт».** В «Настройках» → «Сеть» по умолчанию выбран
+  «Защищённый». Astra ищет адреса сайтов через VPN. Для локальных имён,
+  VPN-серверов и доменов из списка «Напрямую» используется локальный DNS.
+  При сбое VPN могут не открыться даже сайты с прямым подключением.
+  «Раздельный» возвращает прежний порядок, при котором адреса сайтов
+  вне списков VPN обычно ищет твоя сеть. Смена настройки перезапускает VPN.
+- **IPv6** можно заблокировать.
 - Подписки и ключи хранит служба в `C:\ProgramData\Strelka`; обычный
   пользователь эту папку не читает.
 
@@ -460,8 +464,13 @@ ads, no telemetry.
 - **Kill switch** on the Windows Filtering Platform. The switch controls
   whether to request protection when connecting. If Windows cannot apply
   it, the VPN can still run and Astra shows a warning.
-- **DNS and IPv6** follow the selected mode and rules. Direct destinations
-  and VPN server addresses may use local DNS. You can block IPv6.
+- **Smart mode DNS.** Under Settings → Network, Protected is the default.
+  Astra looks up public names through the VPN, with local DNS for local
+  names, VPN servers and domains on the Direct list. A VPN outage may stop
+  even direct sites from loading. Split restores the previous behavior,
+  using local DNS for most names outside the VPN lists. Changing this
+  setting restarts the VPN.
+- **IPv6** can be blocked.
 - Subscriptions and keys are kept by the service in `C:\ProgramData\Strelka`,
   which a regular user cannot read.
 

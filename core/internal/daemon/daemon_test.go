@@ -604,6 +604,9 @@ func TestErrorsAreCodedAndWorded(t *testing.T) {
 	check(proto.MethodRulesRemove, proto.RuleRef{List: "vpn", Kind: "suffix", Value: "no.example.com"}, proto.CodeNotFound)
 	check(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"нет": 1}}, proto.CodeInvalidParams)
 	check(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"ipv6": "иногда"}}, proto.CodeInvalidParams)
+	for _, invalid := range []any{"direct", "", false, nil} {
+		check(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"smartDns": invalid}}, proto.CodeInvalidParams)
+	}
 	check(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"localProxyPort": 80}}, proto.CodeInvalidParams)
 	check(proto.MethodLegacyImport, proto.LegacyImportParams{Dir: t.TempDir()}, proto.CodeInvalid) // not an old Strelka
 	check("нет.такого", nil, proto.CodeMethodNotFound)

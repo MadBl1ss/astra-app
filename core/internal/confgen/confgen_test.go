@@ -83,6 +83,7 @@ func base(t *testing.T, useXray bool, only ...string) (Input, []xray.Server) {
 		Servers:     srv,
 		Mode:        proto.ModeRule,
 		IPv6:        "tunnel",
+		SmartDNS:    proto.DefaultSettings().SmartDNS,
 		StrictRoute: true,
 		RouteWSL:    true,
 		XrayMatch:   testXrayMatch,
@@ -149,6 +150,7 @@ func goldenCases(t *testing.T) []goldenCase {
 
 	localProxy, _ := base(t, false, "t-DE", "t-NL")
 	localProxy.LocalProxyPort = 2080
+	localProxy.SmartDNS = proto.SmartDNSSplit
 
 	noTUN, _ := base(t, false, "t-DE", "t-NL")
 	noTUN.NoTUN = true
@@ -157,6 +159,7 @@ func goldenCases(t *testing.T) []goldenCase {
 	v4only.IPv6 = "block"
 	v4only.StrictRoute = false
 	v4only.RouteWSL = false
+	v4only.SmartDNS = proto.SmartDNSSplit
 
 	withGate, gateXray := base(t, true, "t-DE", "t-LV")
 	withGate.Gate = &Gate{Port: 2090, Password: "made-up-gate-secret"}
@@ -302,6 +305,48 @@ func TestBuildKeepsThePromises(t *testing.T) {
 	raw, _ = Build(in)
 	if got := testjson.Get(testjson.Find(raw, "outbounds", "tag", SelectorTag), "default"); got != in.Servers[0].ID {
 		t.Errorf("пропавший выбор: default=%q", got)
+	}
+}
+
+func TestSmartDNSKeepsRoutesAndGlobalDNS(t *testing.T) {
+	in, _ := base(t, false, "t-DE")
+	// Both DNS policies must be ready even if the engine starts in Global.
+	in.Mode = proto.ModeGlobal
+	var routes string
+	for _, tc := range []struct{ policy, fallback string }{
+		{proto.SmartDNSProtected, "dns-proxy"},
+		{proto.SmartDNSSplit, "dns-direct"},
+	} {
+		in.SmartDNS = tc.policy
+		cfg, err := Build(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := testjson.Get(cfg, "route"); routes != "" && got != routes {
+			t.Fatal("смена DNS изменила маршруты соединений")
+		} else {
+			routes = got
+		}
+		if testjson.Get(cfg, "route.final") != DirectTag || testjson.Get(cfg, "route.default_domain_resolver") != "dns-direct" {
+			t.Fatal("изменились прямой выход или резолвер адресов VPN-серверов")
+		}
+		proxy := testjson.Find(cfg, "dns.servers", "tag", "dns-proxy")
+		if testjson.Get(proxy, "type") != "https" || testjson.Get(proxy, "detour") != SelectorTag {
+			t.Fatalf("ожидался DoH через VPN: %s", proxy)
+		}
+		for i, tag := range []string{"servers-dns", "direct-dns"} {
+			rule := []byte(testjson.Get(cfg, fmt.Sprintf("dns.rules.%d", i)))
+			if testjson.Get(rule, "rule_set") != tag || testjson.Get(rule, "server") != "dns-direct" {
+				t.Fatalf("прямое исключение %s: %s", tag, rule)
+			}
+		}
+		if testjson.Get(cfg, "dns.rules.2.clash_mode") != ClashGlobal || testjson.Get(cfg, "dns.rules.2.server") != "dns-proxy" {
+			t.Fatalf("до исключений «Смарта» должно срабатывать правило Global: %s", testjson.Get(cfg, "dns.rules"))
+		}
+		smart := testjson.Find(cfg, "dns.rules", "clash_mode", ClashRule)
+		if testjson.Get(smart, "server") != tc.fallback || testjson.Get(cfg, "dns.final") != tc.fallback {
+			t.Errorf("%s: неверный DNS по умолчанию: %s", tc.policy, testjson.Get(cfg, "dns"))
+		}
 	}
 }
 
@@ -644,13 +689,13 @@ func TestBuildModeSwitchingLiveClashAPI(t *testing.T) {
 	}
 
 	cases := []struct {
-		name  string
-		start string
-		want  string
-		other string
+		name, start, want, other string
+		dnsPolicy                string // empty keeps the production transports
 	}{
-		{"start_rule", proto.ModeRule, ClashRule, ClashGlobal},
-		{"start_global", proto.ModeGlobal, ClashGlobal, ClashRule},
+		{"start_rule", proto.ModeRule, ClashRule, ClashGlobal, ""},
+		{"start_global", proto.ModeGlobal, ClashGlobal, ClashRule, ""},
+		{"dns_protected", proto.ModeRule, ClashRule, ClashGlobal, proto.SmartDNSProtected},
+		{"dns_split", proto.ModeGlobal, ClashGlobal, ClashRule, proto.SmartDNSSplit},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -663,6 +708,9 @@ func TestBuildModeSwitchingLiveClashAPI(t *testing.T) {
 			in.LocalProxyPort = proxyPort
 			in.Controller = apiAddr
 			in.Secret = "testsec"
+			if tc.dnsPolicy != "" {
+				in.SmartDNS = tc.dnsPolicy
+			}
 
 			raw, err := Build(in)
 			if err != nil {
@@ -675,6 +723,12 @@ func TestBuildModeSwitchingLiveClashAPI(t *testing.T) {
 			}
 			if err := WriteAutoLists(rulesDir); err != nil {
 				t.Fatal(err)
+			}
+			if tc.dnsPolicy != "" {
+				if err := rules.WriteServersDNS(rulesDir, []string{"de.example.com"}); err != nil {
+					t.Fatal(err)
+				}
+				raw = withDNSFixtures(t, raw)
 			}
 			cfgPath := filepath.Join(dir, "config.json")
 			if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
@@ -727,6 +781,9 @@ func TestBuildModeSwitchingLiveClashAPI(t *testing.T) {
 			if cur != tc.other {
 				t.Fatalf("after switch: mode = %q, want %q (mode-list=%v)", cur, tc.other, list)
 			}
+			if tc.dnsPolicy != "" {
+				checkDNSAnswers(t, ctx, in, cur)
+			}
 
 			if err := api.SetMode(ctx, tc.want); err != nil {
 				t.Fatalf("SetMode(%q) back: %v", tc.want, err)
@@ -737,6 +794,9 @@ func TestBuildModeSwitchingLiveClashAPI(t *testing.T) {
 			}
 			if cur != tc.want {
 				t.Fatalf("after switch back: mode = %q, want %q (mode-list=%v)", cur, tc.want, list)
+			}
+			if tc.dnsPolicy != "" {
+				checkDNSAnswers(t, ctx, in, cur)
 			}
 		})
 	}

@@ -288,6 +288,12 @@ const (
 	IPv6Block = "block"
 )
 
+// SmartDNS selects the resolver for names outside the DNS lists in Smart mode.
+const (
+	SmartDNSProtected = "protected"
+	SmartDNSSplit     = "split"
+)
+
 type Settings struct {
 	Notify string `json:"notify"`
 	// SubWarnings and ServerWarnings turn whole kinds of warnings off: no
@@ -299,6 +305,7 @@ type Settings struct {
 	Guard           bool   `json:"guard"`
 	AllowLAN        bool   `json:"allowLan"`
 	IPv6            string `json:"ipv6"`
+	SmartDNS        string `json:"smartDns"`
 	Failover        bool   `json:"failover"`
 	AutoUpdateSubs  string `json:"autoUpdateSubs"`
 	LocalProxyPort  int    `json:"localProxyPort"`
@@ -325,6 +332,7 @@ func DefaultSettings() Settings {
 		Guard:           true,
 		AllowLAN:        true,
 		IPv6:            IPv6Tunnel,
+		SmartDNS:        SmartDNSProtected,
 		Failover:        false,
 		AutoUpdateSubs:  "12h",
 		LocalProxyPort:  0,
