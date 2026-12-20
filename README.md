@@ -16,10 +16,7 @@
 
 <br>
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset=".github/assets/home-light.png">
-  <img src=".github/assets/home-dark.png" width="820" alt="Главный экран Astra: VPN включён, развилка «через VPN» и «напрямую», глобус с лучом к серверу, сервер, режим и замок">
-</picture>
+<img src=".github/assets/home-dark.png" width="820" alt="Главный экран Astra: VPN подключён, развилка «через VPN» и «напрямую», визуализация «Горизонт», сервер, режим «Смарт» и Kill-switch">
 
 </div>
 
