@@ -95,7 +95,9 @@ WhatsApp, Discord и Spotify сразу идут через VPN.
   автоматически.
 - **Свои списки** «Через VPN» и «Напрямую»: программы, сайты с поддоменами,
   точные имена, слова в адресе, IP-сети. Сразу после установки в первом —
-  Telegram, WhatsApp, Discord, Spotify, Roblox и другие.
+  Telegram, WhatsApp, Discord, Spotify, Roblox и другие. В диалоге «Из
+  запущенных» видны настоящие значки программ и названия открытых окон с
+  поиском по ним.
 - **«Соединения сейчас»** — живая таблица: программа, адрес, путь. Перенести
   программу в другой список — одна кнопка.
 - **«Куда пойдёт»** — проверка программы или сайта: через VPN или напрямую и
@@ -117,6 +119,10 @@ WhatsApp, Discord и Spotify сразу идут через VPN.
   локальных имён, VPN-серверов и доменов из списка «Напрямую»), но при сбое
   сервера могут не открыться и прямые сайты — при включении Astra отдельно
   предупреждает об этом. Смена настройки перезапускает VPN.
+- **Защищённый DNS-сервер (DoH).** В «Настройках» → «Сеть» можно выбрать
+  DNS-сервер поверх HTTPS для запросов через VPN: Cloudflare (`1.1.1.1`, по
+  умолчанию), Google, Quad9, AdGuard (с блокировкой рекламы и трекеров) или
+  свой адрес `https://…`. Смена настройки перезапускает VPN.
 - **IPv6** можно заблокировать.
 - Подписки и ключи хранит служба в `C:\ProgramData\Strelka`; обычный
   пользователь эту папку не читает.
@@ -146,6 +152,10 @@ WhatsApp, Discord и Spotify сразу идут через VPN.
   кнопками «Добавить в …»: Astra достаёт из них адрес подписки.
   Зашифрованную ссылку Happ прочитать нельзя — для неё попроси у провайдера
   обычную.
+- **Ссылки `astra://` и буфер обмена.** Клик по `astra://…` открывает окно
+  добавления с предзаполненной ссылкой и предупреждением (ничего не добавляется
+  молча). В диалоге есть кнопка «Вставить из буфера», а если в буфере лежит
+  ссылка подписки или сервера, Astra мягко предложит её добавить.
 - Остаток трафика и срок подписки с предупреждением, когда они на исходе.
 - Пинг, избранное, поиск по имени, стране и адресу.
 - **Оценка каждого сервера** от 0 до 100: пинг, его ровность, доля ответов и
@@ -452,7 +462,9 @@ ads, no telemetry.
   X, ChatGPT, Claude, Gemini and thousands more. The service keeps them fresh.
 - **Your own lists**, "Through VPN" and "Direct": programs, domains with
   subdomains, exact names, keywords, IP networks. Out of the box the first
-  one holds Telegram, WhatsApp, Discord, Spotify, Roblox and others.
+  one holds Telegram, WhatsApp, Discord, Spotify, Roblox and others. The
+  "From running" picker shows real app icons and open window titles with search
+  across titles, process names and paths.
 - **Live connections**: program, address, route. Moving a program to the
   other list is one button.
 - **"Where will it go"**: check a program or a site — through the VPN or
@@ -475,6 +487,10 @@ ads, no telemetry.
   cost that a VPN outage may also stop direct sites from loading — Astra
   shows a timed warning when you turn it on. Changing this setting restarts
   the VPN.
+- **Encrypted DNS server (DoH).** Under Settings → Network you can choose the
+  DNS-over-HTTPS server used for queries over the VPN: Cloudflare (`1.1.1.1`,
+  default), Google, Quad9, AdGuard (ad and tracker blocking), or a custom
+  `https://…` DoH URL. Changing this setting restarts the VPN.
 - **IPv6** can be blocked.
 - Subscriptions and keys are kept by the service in `C:\ProgramData\Strelka`,
   which a regular user cannot read.
@@ -502,6 +518,11 @@ ads, no telemetry.
   other apps works too, and so does a short link to a subscription page with
   "Add to …" buttons: Astra finds the subscription behind them. A link
   Happ has encrypted cannot be read; ask the provider for a plain one.
+- **`astra://` deep links and clipboard import.** Opening an `astra://…` link
+  pre-fills the Add dialog with the provider privacy notice so nothing is added
+  silently. The dialog includes a "Paste from clipboard" button, and Astra
+  shows a subtle non-repeating hint when a valid subscription or server link is
+  in the clipboard.
 - Traffic left and subscription term, with a warning before they run out.
 - Ping, favourites, search by name, country and address.
 - **A score for every server**, 0 to 100: ping, how evenly it holds, the
