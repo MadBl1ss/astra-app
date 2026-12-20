@@ -106,7 +106,11 @@ func TestServerTestReachesTheEndOfALongList(t *testing.T) {
 	}
 	started := time.Now()
 	r.call(proto.MethodServerTest, nil, nil)
-	r.waitState("конец проверки", func(st proto.State) bool { return st.Test == nil && st.Busy == nil && len(st.Servers) == 33 })
+	// The last subscription can leave an idle state with all 33 servers
+	// queued in the client. Only endTest logs the result before going idle.
+	r.waitState("конец проверки", func(st proto.State) bool {
+		return st.Test == nil && st.Busy == nil && len(st.Servers) == 33 && r.journalHas(proto.LevelInfo, "Проверка серверов:")
+	})
 	if !r.journalHas(proto.LevelInfo, "отвечают 3 из 33") {
 		t.Errorf("итог проверки: %+v", r.journal)
 	}
