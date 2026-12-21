@@ -35,8 +35,8 @@
   const active = $derived(inView && visible && win.shown);
   const preview = $derived(hovered ?? value);
 
-  // Compile the shaders only when the picker is reached. Keep the canvases
-  // when scrolling away, but run just the one preview the user is looking at.
+  // Compile the shaders only when the picker is reached, suspend canvases when
+  // scrolled out of view or hidden, and animate only the active preview.
   $effect(() => {
     if (!group) return;
     const observer = new IntersectionObserver(([entry]) => {
@@ -74,11 +74,11 @@
           <span class="tile">
             <span class="sky" aria-hidden="true">
               {#if loaded}
-                <Starfield active={false} />
+                <Starfield active={false} suspended={!active} />
                 <span class="model {visual}">
                   {#if visual === 'globe'}
                     <!-- A sample route, independent of the user's location and connection. -->
-                    <Globe tone="ok" beam="flow" from={[-3.7, -38.5]} to={[52.4, 4.9]} rate={null} {active} {still} />
+                    <Globe tone="ok" beam="flow" from={[-3.7, -38.5]} to={[52.4, 4.9]} rate={null} {active} suspended={!active} {still} />
                   {:else}
                     <!-- Start the glass at a bright fold so it reads even in a still thumbnail. -->
                     <ShaderStage
@@ -88,6 +88,7 @@
                       beam="flow"
                       rate={null}
                       {active}
+                      suspended={!active}
                       {still}
                     />
                   {/if}

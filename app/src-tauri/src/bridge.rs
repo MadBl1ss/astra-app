@@ -39,6 +39,7 @@ pub enum Status {
 enum Command {
     Line(String),
     Retry,
+    SetActive(bool),
 }
 
 pub struct Bridge {
@@ -46,10 +47,23 @@ pub struct Bridge {
     status: Arc<Mutex<Status>>,
 }
 
-pub fn start(app: AppHandle) -> Bridge {
+impl Bridge {
+    /// Connects or disconnects the page's daemon pipe. While no main window
+    /// exists the bridge stays idle so the daemon does not stream state to
+    /// an unloaded page.
+    pub fn set_active(&self, active: bool) {
+        let _ = self.commands.send(Command::SetActive(active));
+    }
+}
+
+pub fn start(app: AppHandle, initial_active: bool) -> Bridge {
     let (commands, inbox) = mpsc::unbounded_channel();
-    let status = Arc::new(Mutex::new(Status::Connecting));
-    tauri::async_runtime::spawn(run(app, status.clone(), inbox));
+    let status = Arc::new(Mutex::new(if initial_active {
+        Status::Connecting
+    } else {
+        Status::Disconnected
+    }));
+    tauri::async_runtime::spawn(run(app, status.clone(), inbox, initial_active));
     Bridge { commands, status }
 }
 
@@ -90,15 +104,41 @@ fn set_status(app: &AppHandle, shared: &Mutex<Status>, status: Status) {
     let _ = app.emit(EVENT_STATUS, status);
 }
 
-async fn run(app: AppHandle, status: Arc<Mutex<Status>>, mut inbox: mpsc::UnboundedReceiver<Command>) {
+async fn run(
+    app: AppHandle,
+    status: Arc<Mutex<Status>>,
+    mut inbox: mpsc::UnboundedReceiver<Command>,
+    mut active: bool,
+) {
     let address = address();
     let mut pause = PAUSE_MIN;
     loop {
+        if !active {
+            set_status(&app, &status, Status::Disconnected);
+            loop {
+                match inbox.recv().await {
+                    Some(Command::SetActive(true)) => {
+                        active = true;
+                        pause = PAUSE_MIN;
+                        set_status(&app, &status, Status::Connecting);
+                        break;
+                    }
+                    Some(Command::SetActive(false)) | Some(Command::Line(_)) | Some(Command::Retry) => {}
+                    None => return,
+                }
+            }
+        }
+
         if let Ok(stream) = connect(&address).await {
             set_status(&app, &status, Status::Connected);
             pause = PAUSE_MIN;
-            if !pump(&app, stream, &mut inbox).await {
-                return;
+            match pump(&app, stream, &mut inbox).await {
+                PumpOutcome::Reconnect => {}
+                PumpOutcome::Deactivate => {
+                    active = false;
+                    continue;
+                }
+                PumpOutcome::Shutdown => return,
             }
         }
         set_status(&app, &status, Status::Disconnected);
@@ -115,6 +155,11 @@ async fn run(app: AppHandle, status: Arc<Mutex<Status>>, mut inbox: mpsc::Unboun
                         set_status(&app, &status, Status::Connecting);
                         break;
                     }
+                    Some(Command::SetActive(false)) => {
+                        active = false;
+                        break;
+                    }
+                    Some(Command::SetActive(true)) => {}
                     Some(Command::Line(_)) => {}
                     None => return,
                 },
@@ -124,9 +169,15 @@ async fn run(app: AppHandle, status: Arc<Mutex<Status>>, mut inbox: mpsc::Unboun
     }
 }
 
-/// Carries lines both ways until the connection ends. Returns false when the
-/// app itself is shutting down and there is nothing to reconnect for.
-async fn pump<S>(app: &AppHandle, stream: S, inbox: &mut mpsc::UnboundedReceiver<Command>) -> bool
+enum PumpOutcome {
+    Reconnect,
+    Deactivate,
+    Shutdown,
+}
+
+/// Carries lines both ways until the connection ends, the window unloads, or
+/// the app itself shuts down.
+async fn pump<S>(app: &AppHandle, stream: S, inbox: &mut mpsc::UnboundedReceiver<Command>) -> PumpOutcome
 where
     S: AsyncRead + AsyncWrite,
 {
@@ -139,17 +190,18 @@ where
                     let _ = app.emit(EVENT_LINE, line);
                 }
                 // The daemon closed the channel or it broke.
-                _ => return true,
+                _ => return PumpOutcome::Reconnect,
             },
             command = inbox.recv() => match command {
                 Some(Command::Line(mut line)) => {
                     line.push('\n');
                     if writer.write_all(line.as_bytes()).await.is_err() {
-                        return true;
+                        return PumpOutcome::Reconnect;
                     }
                 }
-                Some(Command::Retry) => {}
-                None => return false,
+                Some(Command::SetActive(false)) => return PumpOutcome::Deactivate,
+                Some(Command::SetActive(true)) | Some(Command::Retry) => {}
+                None => return PumpOutcome::Shutdown,
             },
         }
     }
@@ -172,12 +224,12 @@ fn default_channel() -> &'static str {
 }
 
 #[cfg(windows)]
-fn address() -> String {
+pub(crate) fn address() -> String {
     format!(r"\\.\pipe\{}", channel())
 }
 
 #[cfg(windows)]
-async fn connect(address: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+pub(crate) async fn connect(address: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
     use tokio::net::windows::named_pipe::ClientOptions;
 
     // All instances of the pipe are taken for a moment while the daemon
@@ -258,7 +310,7 @@ fn default_channel() -> &'static str {
 /// The same rule as core/internal/ipc: a name with a slash is a path, a
 /// short name is a socket in the temporary directory.
 #[cfg(unix)]
-fn address() -> String {
+pub(crate) fn address() -> String {
     let name = channel();
     if name.contains('/') {
         return name;
@@ -270,6 +322,6 @@ fn address() -> String {
 }
 
 #[cfg(unix)]
-async fn connect(address: &str) -> std::io::Result<tokio::net::UnixStream> {
+pub(crate) async fn connect(address: &str) -> std::io::Result<tokio::net::UnixStream> {
     tokio::net::UnixStream::connect(address).await
 }

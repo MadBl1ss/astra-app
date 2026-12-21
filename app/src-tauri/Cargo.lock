@@ -64,6 +64,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "tokio",
+ "webview2-com",
  "windows",
 ]
 

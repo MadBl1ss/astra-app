@@ -114,10 +114,16 @@
 
   let trayAtLogin = $state<boolean | null>(null);
   let trayError = $state<string | null>(null);
+  let unloadInTray = $state<boolean | null>(null);
+  let unloadError = $state<string | null>(null);
   $effect(() => {
     if (!inWindow) return;
     void import('@tauri-apps/plugin-autostart').then(async ({ isEnabled }) => {
       trayAtLogin = await isEnabled();
+    });
+    void import('@tauri-apps/api/core').then(async ({ invoke }) => {
+      const saved = await invoke<{ unloadInTray: boolean }>('shell_prefs_get').catch(() => null);
+      unloadInTray = saved?.unloadInTray ?? true;
     });
   });
 
@@ -131,6 +137,22 @@
     } catch (err) {
       trayAtLogin = before;
       trayError = String(err);
+    }
+  }
+
+  async function setUnloadInTray(on: boolean): Promise<void> {
+    unloadError = null;
+    const before = unloadInTray;
+    unloadInTray = on;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const saved = await invoke<{ unloadInTray: boolean }>('shell_prefs_set', {
+        patch: { unloadInTray: on },
+      });
+      unloadInTray = saved.unloadInTray;
+    } catch (err) {
+      unloadInTray = before;
+      unloadError = String(err);
     }
   }
 
@@ -305,6 +327,21 @@
             checked={trayAtLogin ?? false}
             disabled={!inWindow || trayAtLogin === null}
             onchange={(on) => setTrayAtLogin(on)}
+          />
+        {/snippet}
+      </SettingRow>
+      <SettingRow
+        label={t.unloadInTray}
+        note={inWindow ? (unloadInTray === false ? t.unloadInTrayOffNote : t.unloadInTrayNote) : t.unloadInTrayBrowser}
+        error={unloadError}
+      >
+        {#snippet children()}
+          <Switch
+            size="sm"
+            label={t.unloadInTray}
+            checked={unloadInTray ?? false}
+            disabled={!inWindow || unloadInTray === null}
+            onchange={(on) => setUnloadInTray(on)}
           />
         {/snippet}
       </SettingRow>

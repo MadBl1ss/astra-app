@@ -12,6 +12,7 @@
     beam,
     rate,
     active,
+    suspended = false,
     still = false,
     initialPhase = 2.1,
   }: {
@@ -22,6 +23,8 @@
     rate: number | null;
     /** False while nobody looks at the window: the GPU loop stops. */
     active: boolean;
+    /** True while hidden: drop the WebGL2 context and zero the drawing buffer to free VRAM. */
+    suspended?: boolean;
     /** Render a preview frame without a running loop. */
     still?: boolean;
     initialPhase?: number;
@@ -109,6 +112,7 @@
   }
 
   let gl: WebGL2RenderingContext | null = null;
+  let ownedContext: { el: HTMLCanvasElement; gl: WebGL2RenderingContext } | null = null;
   let compiled = $state.raw<CompiledProgram | null>(null);
 
   function compileShader(ctx: WebGL2RenderingContext, type: number, source: string): WebGLShader | null {
@@ -168,7 +172,11 @@
 
   $effect(() => {
     void contextRev;
-    if (!canvas) return;
+    if (!canvas || suspended) {
+      compiled = null;
+      gl = null;
+      return;
+    }
     const el = canvas;
     gl = el.getContext('webgl2', {
       alpha: true,
@@ -180,6 +188,7 @@
       preserveDrawingBuffer: true,
       powerPreference: 'low-power',
     });
+    ownedContext = gl ? { el, gl } : null;
     const fragment = visual === 'horizon' ? HORIZON_FRAGMENT_SRC : ORB_FRAGMENT_SRC;
     compiled = gl ? createProgram(gl, fragment) : null;
 
@@ -195,9 +204,28 @@
     return () => {
       el.removeEventListener('webglcontextlost', onLost);
       el.removeEventListener('webglcontextrestored', onRestored);
-      if (gl && compiled) gl.deleteProgram(compiled.program);
+      if (gl && compiled && !gl.isContextLost()) gl.deleteProgram(compiled.program);
       compiled = null;
       gl = null;
+    };
+  });
+
+  // Drop the WebGL2 context only when the <canvas> element itself unmounts
+  // (on suspend or component teardown). Keeping this separate from the program
+  // effect ensures `webglcontextrestored` (`contextRev++`) and `visual`
+  // switches on the same canvas never lose the live context.
+  $effect(() => {
+    const el = canvas;
+    if (!el) return;
+    return () => {
+      if (ownedContext?.el === el) {
+        if (!ownedContext.gl.isContextLost()) {
+          ownedContext.gl.getExtension('WEBGL_lose_context')?.loseContext();
+        }
+        ownedContext = null;
+      }
+      el.width = 0;
+      el.height = 0;
     };
   });
 
@@ -378,14 +406,14 @@
   }
 
   $effect(() => {
-    void [contextRev];
-    if (!canvas || !active || calm || still || (!compiled && visual === 'horizon')) return;
+    void [contextRev, compiled];
+    if (!canvas || suspended || !active || calm || still || (!compiled && visual === 'horizon')) return;
     // Keep draw's reactive reads out of this effect so traffic updates don't restart the loop.
     let drawn = 0;
     let frame = requestAnimationFrame(function tick(now) {
       // Return to the idle budget even if the pointer is parked over the disc.
       const moving = motionHeat > 0.04 || Math.abs(strength - glow) > 0.04;
-      if (now - drawn >= (moving ? 15 : 31)) {
+      if (drawn === 0 || now - drawn >= (moving ? 15 : 31)) {
         drawn = now;
         draw(now, false);
       }
@@ -399,20 +427,23 @@
   });
 
   $effect(() => {
-    if (canvas && active && (calm || still)) draw(performance.now(), true);
+    void [compiled, box.w, box.h, tone, beam, themeRev];
+    if (canvas && !suspended && active && (calm || still)) draw(performance.now(), true);
   });
 </script>
 
 <svelte:window onblur={release} />
-<canvas
-  bind:this={canvas}
-  aria-hidden="true"
-  onpointerenter={aim}
-  onpointermove={aim}
-  onpointerleave={release}
-  onpointercancel={release}
-></canvas>
-{#if !compiled && visual === 'horizon'}
+{#if !suspended}
+  <canvas
+    bind:this={canvas}
+    aria-hidden="true"
+    onpointerenter={aim}
+    onpointermove={aim}
+    onpointerleave={release}
+    onpointercancel={release}
+  ></canvas>
+{/if}
+{#if !suspended && !compiled && visual === 'horizon'}
   <!-- Static silhouette for webviews without WebGL2. -->
   <svg class="shadow" viewBox="0 0 600 450" aria-hidden="true">
     <defs>

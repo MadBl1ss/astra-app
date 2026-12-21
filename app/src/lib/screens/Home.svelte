@@ -160,7 +160,7 @@
   <!-- The sky fills the whole pane, edge to edge; only the journal below
        sits apart, on the ground of the window. -->
   <div class="sky">
-    <Starfield active={watched} />
+    <Starfield active={watched} suspended={!watched} />
 
     {#if strip}
       <Banner
@@ -206,6 +206,7 @@
               to={there}
               rate={vpnPath ? vpnPath.down + vpnPath.up : null}
               active={watched}
+              suspended={!watched}
             />
           {:else}
             <ShaderStage
@@ -214,6 +215,7 @@
               beam={picture.vpnRail}
               rate={vpnPath ? vpnPath.down + vpnPath.up : null}
               active={watched}
+              suspended={!watched}
             />
           {/if}
           <div class="power">

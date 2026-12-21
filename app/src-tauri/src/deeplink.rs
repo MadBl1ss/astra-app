@@ -39,6 +39,14 @@ impl Pending {
         }
     }
 
+    /// Marks the page as unloaded so links arriving while no main window
+    /// exists are queued until the recreated page calls `deeplink_take`.
+    pub fn reset(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.ready = false;
+        }
+    }
+
     pub fn deliver(&self, app: &AppHandle, url: String) {
         let emit_now = {
             let Ok(mut inner) = self.inner.lock() else {

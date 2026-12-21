@@ -96,6 +96,18 @@ pub struct Pending {
     slot: Mutex<Slot>,
 }
 
+impl Pending {
+    /// True while a download, verified package awaiting install, or installer
+    /// launch is in progress; the tray must not unload the main window in the
+    /// middle of an update.
+    pub fn is_busy(&self) -> bool {
+        self.slot
+            .lock()
+            .map(|s| s.busy || s.package.is_some())
+            .unwrap_or(false)
+    }
+}
+
 struct BusyGuard<'a, U = Update>(&'a Mutex<Slot<U>>);
 
 impl<U> Drop for BusyGuard<'_, U> {
@@ -263,5 +275,25 @@ mod tests {
         assert!(slot.package.is_none());
         let err = slot.begin_install().unwrap_err();
         assert_eq!(err, "nothing downloaded");
+    }
+
+    #[test]
+    fn stays_protected_between_download_finish_and_install_start() {
+        let mut slot = Slot::default();
+        slot.store_check(Some(("0.2.8".to_string(), "pkg-0.2.8")));
+        assert!(!(slot.busy || slot.package.is_some()));
+
+        let (ver, _) = slot.begin_download(Some("0.2.8")).unwrap();
+        assert!(slot.busy || slot.package.is_some());
+        slot.finish_download(ver, vec![1, 2, 3]);
+        slot.busy = false;
+        // Downloaded package still awaits `update_install`, so tray must wait.
+        assert!(slot.busy || slot.package.is_some());
+
+        let _ = slot.begin_install().unwrap();
+        assert!(slot.busy);
+        slot.busy = false;
+        // Once install ends (e.g. declined UAC), unloading is allowed again.
+        assert!(!(slot.busy || slot.package.is_some()));
     }
 }

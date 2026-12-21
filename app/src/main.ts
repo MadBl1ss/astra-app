@@ -32,8 +32,8 @@ if (new URLSearchParams(location.search).get('window') === 'toasts') {
     const { getVersion } = await import('@tauri-apps/api/app');
     app.version = await getVersion().catch(() => app.version);
   }
-  daemon.onToast((t) => toasts.receive(t));
-  daemon.attach(await createTransport());
+  if (!inWindow) daemon.onToast((t) => toasts.receive(t));
+  daemon.attach(await createTransport(), { subscribeToasts: !inWindow });
 
   // Updates: the plugin in an installed build; `?update[=kind]` shows the
   // made-up one of transport/mockupdate.ts anywhere. A development build

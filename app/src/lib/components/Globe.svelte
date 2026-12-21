@@ -16,6 +16,7 @@
     to,
     rate,
     active,
+    suspended = false,
     still = false,
   }: {
     tone: Tone;
@@ -28,6 +29,8 @@
     rate: number | null;
     /** False while nobody looks at the window: the globe stands still. */
     active: boolean;
+    /** True while hidden: drop the 2D canvas and offscreen layer buffers to free GPU memory. */
+    suspended?: boolean;
     /** Render a preview frame with the complete route, without a running loop. */
     still?: boolean;
   } = $props();
@@ -492,16 +495,30 @@
     }
   }
 
+  $effect(() => {
+    if (!suspended) return;
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    if (layer) {
+      layer.width = 0;
+      layer.height = 0;
+      layer = null;
+    }
+    layerAt = -Infinity;
+  });
+
   // The loop runs only while the window is looked at; otherwise, and for
   // those who asked for less motion, one still frame per change. At most
   // thirty frames a second: every frame the webview shows costs the GPU
   // process the same whatever is in it, and the sparks on the beam look
   // the same at thirty as at sixty (measured in the real window).
   $effect(() => {
-    if (!canvas || !active || calm || still) return;
+    if (!canvas || suspended || !active || calm || still) return;
     let drawn = 0;
     let frame = requestAnimationFrame(function tick(now) {
-      if (now - drawn >= 31) {
+      if (drawn === 0 || now - drawn >= 31) {
         drawn = now;
         draw(now, false);
       }
@@ -515,7 +532,7 @@
 
   $effect(() => {
     void [tone, beam, from, to, rate, box.w, box.h, themeRev];
-    if (canvas && active && (calm || still)) draw(performance.now(), true);
+    if (canvas && !suspended && active && (calm || still)) draw(performance.now(), true);
   });
 </script>
 

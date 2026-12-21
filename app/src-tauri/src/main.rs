@@ -1,24 +1,25 @@
 // No console window next to the app in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! The shell of Strelka's window. It is deliberately thin: a window, a tray
-//! icon, a window for toasts, one running copy, start at login, updates, the
-//! old Strelka's autostart entry, and a bridge
-//! that carries lines of JSON between the page and the daemon. What those
-//! lines mean is the page's business (app/src/lib), so a new daemon method
-//! needs no change here.
+//! The shell of Astra's window: a tray icon, lazy WebView2 windows for the
+//! main UI and toasts, one running copy, start at login, updates, the old
+//! tray's autostart cleanup, a Rust background client that keeps the tray and
+//! notifications alive with zero WebView2 processes, and a pass-through bridge
+//! for the main page while it is open.
 
+mod bg;
 mod bridge;
 mod clipboard;
 mod deeplink;
 mod legacy;
+mod prefs;
 mod procs;
 mod toasts;
 mod tray;
 mod update;
 
 use std::sync::Arc;
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 /// Started at login, the app stays in the tray until asked for.
@@ -29,7 +30,7 @@ fn main() {
     let initial_deeplink = deeplink::extract_from_argv(&argv);
     let hidden = argv.iter().skip(1).any(|arg| arg == HIDDEN_FLAG) && initial_deeplink.is_none();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // Register deep-link queue before single-instance so an early handoff
         // from a second copy can never race with .setup().
         .manage(deeplink::Pending::new(initial_deeplink))
@@ -49,8 +50,7 @@ fn main() {
         ))
         // Shows the report for support in the file manager.
         .plugin(tauri_plugin_opener::init())
-        // The fallback for toasts when their own window is not wanted or
-        // could not be made.
+        // Native OS notifications (with action buttons) when chosen or as fallback.
         .plugin(tauri_plugin_notification::init())
         // New versions from GitHub releases, through update.rs: the page
         // never calls the plugin itself.
@@ -68,8 +68,9 @@ fn main() {
             bridge::daemon_retry,
             clipboard::clipboard_read,
             deeplink::deeplink_take,
+            prefs::shell_prefs_get,
+            prefs::shell_prefs_set,
             procs::procs_enrich,
-            tray::tray_set,
             tray::main_show,
             toasts::toasts_native,
             toasts::toasts_place,
@@ -81,31 +82,50 @@ fn main() {
             update::update_install,
         ])
         .setup(move |app| {
-            tray::build(app.handle())?;
-            app.manage(bridge::start(app.handle().clone()));
+            let shell_prefs = prefs::Store::load(app.handle());
+            let initial_prefs = shell_prefs.get();
+            app.manage(shell_prefs);
+            app.manage(tray::WindowLifecycle::default());
             app.manage(Arc::new(procs::Cache::default()));
             app.manage(update::Pending::default());
-            // Made here rather than in tauri.conf.json, where a failure
-            // could not be caught: without it toasts go to the system.
-            let native = toasts::build(app.handle());
-            app.manage(toasts::Native(native));
-            // The window exists from the start, only hidden: opening it from
-            // the tray is then a matter of showing it, not of loading a page.
-            if !hidden {
-                tray::show_window(app.handle());
+
+            tray::build(app.handle())?;
+            toasts::init(app.handle(), &initial_prefs);
+
+            // Start the page bridge only if the main window will exist now;
+            // on `--hidden` with unload enabled, no WebView2 process starts.
+            let create_main = !hidden || !initial_prefs.unload_in_tray;
+            app.manage(bridge::start(app.handle().clone(), create_main));
+            app.manage(bg::start(app.handle().clone()));
+
+            if create_main {
+                tray::create_main_window(app.handle(), !hidden);
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            // Closing hides to the tray; quitting is the tray menu's job.
-            // The toast window cannot be closed by the user at all.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
-                    api.prevent_close();
-                    tray::hide_window(window.app_handle());
-                }
+        .on_window_event(|window, event| match event {
+            // Closing hides (and optionally unloads) to the tray; quitting is
+            // the tray menu's job.
+            WindowEvent::CloseRequested { api, .. } if window.label() == tray::WINDOW => {
+                api.prevent_close();
+                tray::hide_window(window.app_handle());
             }
+            WindowEvent::Destroyed if window.label() == tray::WINDOW => {
+                tray::on_main_destroyed(window.app_handle());
+            }
+            WindowEvent::Destroyed if window.label() == toasts::LABEL => {
+                toasts::on_window_destroyed(window.app_handle());
+            }
+            _ => {}
         })
-        .run(tauri::generate_context!())
-        .expect("failed to start the Astra window");
+        .build(tauri::generate_context!())
+        .expect("failed to build the Astra shell");
+
+    app.run(|_app, event| {
+        // Destroying all WebView2 windows to free VRAM/RAM must not terminate
+        // the tray process; only explicit exit (tray "Выход" or updater) exits.
+        if let RunEvent::ExitRequested { code: None, api, .. } = event {
+            api.prevent_exit();
+        }
+    });
 }
