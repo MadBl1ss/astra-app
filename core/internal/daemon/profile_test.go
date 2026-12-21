@@ -583,8 +583,8 @@ func TestDNSServerSwitchRebuildsConfigAndPersists(t *testing.T) {
 	r.waitPhase(proto.PhaseOn)
 
 	for _, tc := range []struct{ setting, host, port, path, resolver string }{
-		{proto.DNSAdGuard, "dns.adguard-dns.com", "", "", "dns-direct"},
-		{"https://doh.example.com:8443/custom", "doh.example.com", "8443", "/custom", "dns-direct"},
+		{proto.DNSAdGuard, "dns.adguard-dns.com", "", "", "dns-bootstrap"},
+		{"https://doh.example.com:8443/custom", "doh.example.com", "8443", "/custom", "dns-bootstrap"},
 		{proto.DNSGoogle, "8.8.8.8", "", "", ""},
 	} {
 		patch := map[string]any{"patch": map[string]string{"dnsServer": tc.setting}}

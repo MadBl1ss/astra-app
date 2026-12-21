@@ -47,6 +47,7 @@ class ImportFlow {
   #seq = 0;
   #seen = loadSeen();
   #scanning = false;
+  #watchers = 0;
 
   constructor() {
     if (typeof location !== 'undefined') {
@@ -85,12 +86,29 @@ class ImportFlow {
     }
   }
 
+  /**
+   * Registers an active screen that can display clipboard import hints
+   * (FirstRun or Servers). Keeps background focus scans off on every other
+   * screen so Astra never touches the clipboard unnecessarily.
+   */
+  watchClipboard(): () => void {
+    this.#watchers += 1;
+    void this.scanClipboard();
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      this.#watchers = Math.max(0, this.#watchers - 1);
+      if (this.#watchers === 0) this.hint = null;
+    };
+  }
+
   async scanClipboard(): Promise<void> {
-    if (this.#scanning) return;
+    if (this.#watchers === 0 || this.#scanning) return;
     this.#scanning = true;
     try {
       const text = await readClipboardText(false);
-      if (!text) {
+      if (this.#watchers === 0 || !text) {
         this.hint = null;
         return;
       }

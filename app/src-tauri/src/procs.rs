@@ -84,6 +84,7 @@ mod imp {
 
     use windows::core::{BOOL, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, TRUE};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::Graphics::Gdi::{
         DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
@@ -204,6 +205,22 @@ mod imp {
         let state = unsafe { &mut *(lparam.0 as *mut EnumState) };
 
         if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return TRUE;
+        }
+        // Skip DWM-cloaked windows (suspended UWP/Store apps and windows on
+        // other virtual desktops that still report IsWindowVisible == TRUE).
+        let mut cloaked: u32 = 0;
+        if unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                (&mut cloaked as *mut u32).cast(),
+                size_of::<u32>() as u32,
+            )
+        }
+        .is_ok()
+            && cloaked != 0
+        {
             return TRUE;
         }
         let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
@@ -404,6 +421,19 @@ mod imp {
         Some(buf)
     }
 
+    /// Returns a byte slice within `buf` starting at `ptr` of `byte_len` bytes,
+    /// avoiding aligned-pointer UB and out-of-bounds reads on malformed PE data.
+    fn subslice_within(buf: &[u8], ptr: *const c_void, byte_len: usize) -> Option<&[u8]> {
+        if ptr.is_null() || byte_len == 0 {
+            return None;
+        }
+        let base = buf.as_ptr() as usize;
+        let addr = ptr as usize;
+        let offset = addr.checked_sub(base)?;
+        let end = offset.checked_add(byte_len)?;
+        buf.get(offset..end)
+    }
+
     fn read_file_description(path: &str) -> Option<String> {
         let wide = to_wide(path);
         // SAFETY: wide is NUL-terminated.
@@ -422,13 +452,13 @@ mod imp {
         let mut len = 0u32;
         // SAFETY: data holds a valid version info block; ptr points into data.
         if unsafe { VerQueryValueW(data.as_ptr().cast(), PCWSTR(trans_query.as_ptr()), &mut ptr, &mut len) }.as_bool()
-            && !ptr.is_null()
-            && len >= 4
         {
-            let pairs = (len as usize) / 4;
-            let slice = unsafe { std::slice::from_raw_parts(ptr as *const [u16; 2], pairs) };
-            for &[lang, cp] in slice {
-                lang_cp.push((lang, cp));
+            if let Some(bytes) = subslice_within(&data, ptr, len as usize) {
+                for chunk in bytes.chunks_exact(4) {
+                    let lang = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    let cp = u16::from_le_bytes([chunk[2], chunk[3]]);
+                    lang_cp.push((lang, cp));
+                }
             }
         }
         // Standard fallbacks: US English Unicode and Windows-1252.
@@ -442,12 +472,19 @@ mod imp {
                 let mut vlen = 0u32;
                 // SAFETY: data is valid version info and query is NUL-terminated.
                 if unsafe { VerQueryValueW(data.as_ptr().cast(), PCWSTR(query.as_ptr()), &mut vptr, &mut vlen) }.as_bool()
-                    && !vptr.is_null()
-                    && vlen > 0
                 {
-                    let slice = unsafe { std::slice::from_raw_parts(vptr as *const u16, vlen as usize) };
-                    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-                    let text = String::from_utf16_lossy(&slice[..end]).trim().to_string();
+                    let Some(byte_len) = (vlen as usize).checked_mul(2) else {
+                        continue;
+                    };
+                    let Some(bytes) = subslice_within(&data, vptr, byte_len) else {
+                        continue;
+                    };
+                    let units: Vec<u16> = bytes
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .take_while(|&u| u != 0)
+                        .collect();
+                    let text = String::from_utf16_lossy(&units).trim().to_string();
                     if !text.is_empty() {
                         return Some(text);
                     }

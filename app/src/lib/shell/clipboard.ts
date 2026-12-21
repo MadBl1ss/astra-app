@@ -19,10 +19,11 @@ export async function readClipboardText(interactive: boolean): Promise<string | 
   if (inWindow) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const text = await invoke<string | null>('clipboard_read');
-      if (text !== null) return text;
+      // Return null directly when the native reader reports an empty/non-text
+      // clipboard so WebView2 never falls through to a browser permission prompt.
+      return await invoke<string | null>('clipboard_read');
     } catch {
-      // Fall through to Web Clipboard API if interactive.
+      // Non-Windows or command error: fall through to Web Clipboard API if interactive.
     }
   } else {
     const dev = queryClipboard();

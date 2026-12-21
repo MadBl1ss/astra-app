@@ -63,6 +63,15 @@ function finish(link: string, wraps: number, name: string): Unwrapped {
         link = link.slice(0, enc);
       }
     }
+  } else {
+    const at = link.indexOf('#');
+    if (at >= 0) {
+      const frag = link.slice(at + 1);
+      if (/[?&]fallback-url=/i.test(frag) || frag.toLowerCase().includes('%3ffallback-url%3d')) {
+        if (!name) name = fragName(frag);
+        link = link.slice(0, at);
+      }
+    }
   }
   try {
     if (new URL(link).hostname !== '') return { ok: true, url: link, name };

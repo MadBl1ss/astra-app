@@ -23,6 +23,7 @@
 
   let stage = $state<'sub' | 'browsers'>('sub');
   let link = $state('');
+  let prefilled = $state<{ url: string; name: string } | null>(null);
   let fromDeepLink = $state(false);
   let error = $state<string | null>(null);
   let pasteNote = $state<string | null>(null);
@@ -44,6 +45,7 @@
   let legacyError = $state<string | null>(null);
   let imported = $state<LegacyImportResult | null>(null);
   let retired = $state(false);
+  const busy = $derived(step !== 'idle' || legacyStep !== 'idle');
 
   $effect(() => {
     void daemon
@@ -64,17 +66,22 @@
         // Without browser detection step 2 is simply skipped.
       });
     void oldTrayAutostart().then((v) => (trayAtLogin = v));
-    void importFlow.scanClipboard();
+  });
+
+  $effect(() => {
+    if (stage !== 'sub' || imported) return;
+    return importFlow.watchClipboard();
   });
 
   $effect(() => {
     const p = importFlow.pending;
-    if (!p) return;
+    if (!p || busy) return;
     untrack(() => {
       importFlow.consumePending(p.id);
       stage = 'sub';
       imported = null;
       link = p.url;
+      prefilled = p.name ? { url: p.url, name: p.name } : null;
       fromDeepLink = true;
       error = null;
       pasteNote = null;
@@ -92,6 +99,7 @@
     }
     const deep = parseAstraDeepLink(cleaned);
     link = deep ? deep.url : cleaned;
+    prefilled = deep && deep.name ? { url: deep.url, name: deep.name } : null;
     importFlow.markSeen(cleaned);
     importFlow.markSeen(link);
   }
@@ -100,6 +108,7 @@
     const cand = importFlow.takeHint();
     if (!cand) return;
     link = cand.url;
+    prefilled = cand.name ? { url: cand.url, name: cand.name } : null;
     error = null;
     pasteNote = null;
   }
@@ -165,7 +174,8 @@
     step = 'adding';
     try {
       if (kind === 'sub') {
-        const res = await daemon.call('subs.add', { url: value });
+        const subName = prefilled && prefilled.url === value ? prefilled.name.trim() : '';
+        const res = await daemon.call('subs.add', subName ? { url: value, name: subName } : { url: value });
         importFlow.markSeen(value);
         addedNote = t.subAdded(res.servers);
       } else {
@@ -265,8 +275,6 @@
       await start();
     }
   }
-
-  const busy = $derived(step !== 'idle' || legacyStep !== 'idle');
 </script>
 
 {#snippet subsLine(f: LegacyFolder)}
@@ -382,9 +390,10 @@
             inputmode="url"
             mono
             icon="link"
-            note={linkKind(link) === 'sub' ? ru.addDialog.privacy : pasteNote}
+            note={pasteNote ?? (linkKind(link) === 'sub' ? ru.addDialog.privacy : null)}
             {error}
             disabled={busy}
+            onkeydown={() => (pasteNote = null)}
           >
             {#snippet trail()}
               <button

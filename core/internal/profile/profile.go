@@ -329,14 +329,16 @@ func (p *Profile) ApplyFetch(id string, f subs.Fetched, useXray bool, now time.T
 	}
 	var parsed []subs.Server
 	var skipped []subs.Skipped
-	if len(f.Links) > 0 {
-		parsed, skipped = subs.ParseLinks(f.Links, sub.Prefix, used, useXray)
-	} else if f.RawBody != "" {
+	if f.RawBody != "" && (useXray || len(f.Links) == 0) {
 		usedTry := maps.Clone(used)
 		parsed, skipped = subs.ParseBody(f.RawBody, sub.Prefix, usedTry, useXray)
-		if len(parsed) == 0 && !useXray && f.FallbackRawBody != "" {
-			parsed, skipped = subs.ParseBody(f.FallbackRawBody, sub.Prefix, used, useXray)
-		}
+	}
+	if len(parsed) == 0 && len(f.Links) > 0 {
+		usedTry := maps.Clone(used)
+		parsed, skipped = subs.ParseLinks(f.Links, sub.Prefix, usedTry, useXray)
+	}
+	if len(parsed) == 0 && !useXray && f.FallbackRawBody != "" {
+		parsed, skipped = subs.ParseBody(f.FallbackRawBody, sub.Prefix, used, useXray)
 	}
 	if len(parsed) == 0 {
 		err := errors.New("в подписке нет ни одного подходящего сервера")

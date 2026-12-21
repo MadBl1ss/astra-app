@@ -611,6 +611,11 @@ func TestErrorsAreCodedAndWorded(t *testing.T) {
 		check(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"dnsServer": invalid}}, proto.CodeInvalidParams)
 	}
 	check(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"localProxyPort": 80}}, proto.CodeInvalidParams)
+	// A multi-key patch must name the actually invalid field, not an earlier valid one.
+	var multiErr *proto.Error
+	if err := r.tryCall(proto.MethodSettingsSet, map[string]any{"patch": map[string]any{"dnsServer": proto.DNSCloudflare, "localProxyPort": 80}}, nil); !errors.As(err, &multiErr) || multiErr.Code != proto.CodeInvalidParams || !strings.Contains(multiErr.Message, "localProxyPort") {
+		t.Errorf("multi-key invalid patch error = %v, want localProxyPort", err)
+	}
 	check(proto.MethodLegacyImport, proto.LegacyImportParams{Dir: t.TempDir()}, proto.CodeInvalid) // not an old Strelka
 	check("нет.такого", nil, proto.CodeMethodNotFound)
 	check(proto.MethodStateSubscribe, map[string]any{"topics": []string{"всё"}}, proto.CodeInvalidParams)

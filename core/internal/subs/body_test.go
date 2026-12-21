@@ -1306,3 +1306,73 @@ func TestRound3ReviewFixesAndLiveEngines(t *testing.T) {
 	}
 	validateServersAgainstRealEngines(t, append(append(crSrvs, vmSrvs...), clSrvs...))
 }
+
+func TestXrayGRPCPathRoutingAndXrayHysteriaRealEngines(t *testing.T) {
+	const uuid = "11111111-1111-4111-8111-111111111111"
+
+	// 1. VLESS, Trojan, and VMess gRPC links with Xray custom paths ("/grpc", "a|b"),
+	//    multiMode, or distinct authority must route to Xray, while standard gRPC stays on sing-box.
+	vmSlash := "vmess://" + base64.StdEncoding.EncodeToString([]byte(`{
+		"ps":"🇸🇪 VMess SlashGRPC","add":"vms.example.com","port":443,"id":"`+uuid+`",
+		"net":"grpc","type":"gun","path":"/grpc","tls":"tls","sni":"vms.example.com"
+	}`))
+	links := []string{
+		"vless://" + uuid + "@at.example.com:443?encryption=none&type=grpc&serviceName=%2Fgrpc&mode=gun&security=tls&sni=at.example.com&fp=edge&alpn=h2#🇦🇹 VLESS SlashGRPC",
+		"vless://" + uuid + "@de.example.com:443?encryption=none&type=grpc&serviceName=plain&mode=gun&security=tls&sni=de.example.com&alpn=h2#🇩🇪 VLESS PlainGRPC",
+		"trojan://pw@fr.example.com:443?type=grpc&serviceName=svc%7Cstream&security=tls&sni=fr.example.com#🇫🇷 Trojan PipeGRPC",
+		"vless://" + uuid + "@nl.example.com:443?encryption=none&type=grpc&serviceName=plain&mode=multi&security=tls&sni=nl.example.com#🇳🇱 VLESS MultiGRPC",
+		"vless://" + uuid + "@fi.example.com:443?encryption=none&type=grpc&serviceName=plain&authority=cdn.example.com&security=tls&sni=fi.example.com#🇫🇮 VLESS AuthGRPC",
+		vmSlash,
+	}
+	srvs, skipped := ParseLinks(links, "gr", ReservedTags(), true)
+	if len(srvs) != 6 || len(skipped) != 0 {
+		t.Fatalf("ParseLinks gRPC: srvs=%d skipped=%+v", len(srvs), skipped)
+	}
+	byID := map[string]Server{}
+	for _, s := range srvs {
+		byID[s.ID] = s
+	}
+	for _, id := range []string{"gr-AT", "gr-FR", "gr-NL", "gr-FI", "gr-SE"} {
+		if byID[id].Via != proto.ViaXray {
+			t.Errorf("%s: Via = %q, want xray", id, byID[id].Via)
+		}
+	}
+	if byID["gr-DE"].Via != proto.ViaSingBox {
+		t.Errorf("gr-DE plain gRPC: Via = %q, want sing-box", byID["gr-DE"].Via)
+	}
+	if !strings.Contains(string(byID["gr-AT"].Xray), `"serviceName":"/grpc"`) {
+		t.Errorf("gr-AT serviceName lost: %s", byID["gr-AT"].Xray)
+	}
+	if !strings.Contains(string(byID["gr-NL"].Xray), `"multiMode":true`) {
+		t.Errorf("gr-NL multiMode lost: %s", byID["gr-NL"].Xray)
+	}
+	if !strings.Contains(string(byID["gr-FI"].Xray), `"authority":"cdn.example.com"`) {
+		t.Errorf("gr-FI authority lost: %s", byID["gr-FI"].Xray)
+	}
+
+	// 2. sing-box JSON carrying an Xray leading-slash gRPC service_name upgrades to Xray.
+	sbSlash := `{"outbounds":[{"type":"vless","tag":"🇵🇱 SB SlashGRPC","server":"pl.example.com","server_port":443,"uuid":"` + uuid + `","tls":{"enabled":true,"server_name":"pl.example.com","alpn":["h2"],"utls":{"enabled":true,"fingerprint":"edge"}},"transport":{"type":"grpc","service_name":"/grpc"}}]}`
+	sbSrvs, sbSkip := ParseBody(sbSlash, "sbg", ReservedTags(), true)
+	if len(sbSrvs) != 1 || len(sbSkip) != 0 || sbSrvs[0].Via != proto.ViaXray ||
+		!strings.Contains(string(sbSrvs[0].Xray), `"serviceName":"/grpc"`) ||
+		!strings.Contains(string(sbSrvs[0].Xray), `"alpn":["h2"]`) {
+		t.Fatalf("sing-box JSON leading-slash gRPC upgrade: srvs=%+v skipped=%+v", sbSrvs, sbSkip)
+	}
+
+	// 3. Xray 26 native protocol "hysteria" parses as hysteria2 via Xray and passes xray -test.
+	xrHy := `[{"remarks":"🇺🇸 Xray Hysteria2","outbounds":[
+		{"tag":"proxy","protocol":"hysteria","settings":{"address":"hy.example.com","port":"8444","version":2},"streamSettings":{"network":"hysteria","hysteriaSettings":{"version":2,"auth":"secret-pass"},"security":"tls","tlsSettings":{"serverName":"hy.example.com","fingerprint":"chrome","alpn":["h3"]}}},
+		{"tag":"direct","protocol":"freedom"}
+	]}]`
+	hySrvs, hySkip := ParseBody(xrHy, "xhy", ReservedTags(), true)
+	if len(hySrvs) != 1 || len(hySkip) != 0 {
+		t.Fatalf("Xray hysteria parse: srvs=%+v skipped=%+v", hySrvs, hySkip)
+	}
+	if hySrvs[0].Protocol != "hysteria2" || hySrvs[0].Via != proto.ViaXray || hySrvs[0].Port != 8444 ||
+		!strings.Contains(string(hySrvs[0].Xray), `"port":8444`) {
+		t.Errorf("Xray hysteria server mismatch: %+v xray=%s", hySrvs[0], hySrvs[0].Xray)
+	}
+
+	all := append(append(srvs, sbSrvs...), hySrvs...)
+	validateServersAgainstRealEngines(t, all)
+}

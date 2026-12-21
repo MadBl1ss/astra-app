@@ -538,9 +538,18 @@ func (d *Daemon) settingsSet(c rpcCall) (any, *proto.Error) {
 		if _, sent := patch["dnsServer"]; sent && cleaned.DNSServer != next.DNSServer {
 			return nil, proto.Errorf(proto.CodeInvalidParams, "Укажи готовый DNS-сервер или адрес DoH, начинающийся с https://.")
 		}
-		for _, key := range []string{"notify", "ipv6", "smartDns", "dnsServer", "autoUpdateSubs", "localProxyPort"} {
-			if _, sent := patch[key]; sent {
-				return nil, bad(key)
+		for _, field := range []struct {
+			key     string
+			changed bool
+		}{
+			{"notify", cleaned.Notify != next.Notify},
+			{"ipv6", cleaned.IPv6 != next.IPv6},
+			{"smartDns", cleaned.SmartDNS != next.SmartDNS},
+			{"autoUpdateSubs", cleaned.AutoUpdateSubs != next.AutoUpdateSubs},
+			{"localProxyPort", cleaned.LocalProxyPort != next.LocalProxyPort},
+		} {
+			if _, sent := patch[field.key]; sent && field.changed {
+				return nil, bad(field.key)
 			}
 		}
 		next = cleaned

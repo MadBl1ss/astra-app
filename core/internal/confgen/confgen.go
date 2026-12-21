@@ -290,7 +290,8 @@ func Build(in Input) ([]byte, error) {
 	if !ok {
 		dnsCfg, _ = proto.ParseDNSServer(proto.DNSCloudflare)
 	}
-	for _, item := range dns["servers"].([]any) {
+	serversList := dns["servers"].([]any)
+	for _, item := range serversList {
 		srv := item.(map[string]any)
 		if srv["tag"] != "dns-proxy" {
 			continue
@@ -306,13 +307,24 @@ func Build(in Input) ([]byte, error) {
 		} else {
 			delete(srv, "path")
 		}
-		// Resolve domain-based DoH hosts explicitly through dns-direct so
-		// sing-box never hits a loopback (e.g. with WireGuard or Protected DNS).
+		// Resolve domain-based DoH hosts through a dedicated IP-based DoH
+		// bootstrap server over the VPN so the DoH domain never leaks to local
+		// ISP DNS, cannot be poisoned locally, and never hits a loopback (even
+		// with WireGuard or Protected DNS).
 		if !dnsCfg.IsIP {
-			srv["domain_resolver"] = "dns-direct"
+			srv["domain_resolver"] = "dns-bootstrap"
 		} else {
 			delete(srv, "domain_resolver")
 		}
+	}
+	if !dnsCfg.IsIP {
+		serversList = append(serversList, map[string]any{
+			"type":   "https",
+			"tag":    "dns-bootstrap",
+			"detour": SelectorTag,
+			"server": "1.1.1.1",
+		})
+		dns["servers"] = serversList
 	}
 	finalDNS := "dns-direct"
 	if in.SmartDNS == proto.SmartDNSProtected {

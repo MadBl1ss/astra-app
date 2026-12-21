@@ -114,9 +114,9 @@ func TestDNSServerPresetsAndCustomDoH(t *testing.T) {
 		{"cloudflare", proto.DNSCloudflare, "1.1.1.1", "", "", ""},
 		{"google", proto.DNSGoogle, "8.8.8.8", "", "", ""},
 		{"quad9", proto.DNSQuad9, "9.9.9.9", "", "", ""},
-		{"adguard", proto.DNSAdGuard, "dns.adguard-dns.com", "", "", "dns-direct"},
-		{"custom_path", "https://dns.nextdns.io/a1b2c3", "dns.nextdns.io", "", "/a1b2c3", "dns-direct"},
-		{"custom_port_and_path", "https://doh.example.com:8443/custom/query", "doh.example.com", "8443", "/custom/query", "dns-direct"},
+		{"adguard", proto.DNSAdGuard, "dns.adguard-dns.com", "", "", "dns-bootstrap"},
+		{"custom_path", "https://dns.nextdns.io/a1b2c3", "dns.nextdns.io", "", "/a1b2c3", "dns-bootstrap"},
+		{"custom_port_and_path", "https://doh.example.com:8443/custom/query", "doh.example.com", "8443", "/custom/query", "dns-bootstrap"},
 		{"custom_ip", "https://1.1.1.2/dns-query", "1.1.1.2", "", "", ""},
 		{"custom_ipv6", "https://[2606:4700:4700::1111]/dns-query", "2606:4700:4700::1111", "", "", ""},
 	}
@@ -143,6 +143,14 @@ func TestDNSServerPresetsAndCustomDoH(t *testing.T) {
 			}
 			if got := testjson.Get(srv, "domain_resolver"); got != tc.resolver {
 				t.Errorf("domain_resolver = %q, want %q (%s)", got, tc.resolver, srv)
+			}
+			boot := testjson.Find(raw, "dns.servers", "tag", "dns-bootstrap")
+			if tc.resolver == "dns-bootstrap" {
+				if testjson.Get(boot, "type") != "https" || testjson.Get(boot, "detour") != SelectorTag || testjson.Get(boot, "server") != "1.1.1.1" {
+					t.Errorf("dns-bootstrap must be IP DoH over proxy: %s", boot)
+				}
+			} else if len(boot) > 0 {
+				t.Errorf("unexpected dns-bootstrap for IP-based DoH: %s", boot)
 			}
 		})
 	}
@@ -202,7 +210,8 @@ func TestDNSServerConfigsPassEngineCheck(t *testing.T) {
 // Live no-TUN check with a domain-based custom DoH (custom port + path),
 // Protected Smart DNS (dns.final = dns-proxy), and a WireGuard endpoint
 // (which requires an IP address for outbound connections). Confirms sing-box
-// resolves the DoH host via dns-direct without hitting a DNS query loopback.
+// resolves the DoH host via dns-bootstrap without hitting local DNS or a
+// DNS query loopback.
 func TestDomainDoHLiveResolvesWithoutLoopback(t *testing.T) {
 	box := exe(enginesDir(t), "sing-box")
 	if _, err := os.Stat(box); err != nil {
@@ -241,8 +250,9 @@ func TestDomainDoHLiveResolvesWithoutLoopback(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	// Replace dns-direct with an offline hosts resolver and enable debug logs
-	// so no query leaves the test machine while we verify bootstrap lookup.
+	// Replace dns-bootstrap with an offline hosts resolver (and give dns-direct
+	// an empty hosts map) so no query leaves the test machine and we prove the
+	// DoH host is resolved strictly via dns-bootstrap, not dns-direct.
 	var cfg map[string]any
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
@@ -251,11 +261,17 @@ func TestDomainDoHLiveResolvesWithoutLoopback(t *testing.T) {
 	dns := cfg["dns"].(map[string]any)
 	for i, item := range dns["servers"].([]any) {
 		srv := item.(map[string]any)
-		if srv["tag"] == "dns-direct" {
+		switch srv["tag"] {
+		case "dns-bootstrap":
 			dns["servers"].([]any)[i] = map[string]any{
 				"type":       "hosts",
-				"tag":        "dns-direct",
+				"tag":        "dns-bootstrap",
 				"predefined": map[string]string{"doh.example.test": "192.0.2.53"},
+			}
+		case "dns-direct":
+			dns["servers"].([]any)[i] = map[string]any{
+				"type": "hosts",
+				"tag":  "dns-direct",
 			}
 		}
 	}
@@ -338,7 +354,7 @@ func TestDomainDoHLiveResolvesWithoutLoopback(t *testing.T) {
 		t.Fatalf("DNS loopback detected:\n%s", logs)
 	}
 	if !strings.Contains(logs, "lookup succeed for doh.example.test: 192.0.2.53") {
-		t.Fatalf("expected doh.example.test to resolve via dns-direct to 192.0.2.53:\n%s", logs)
+		t.Fatalf("expected doh.example.test to resolve via dns-bootstrap to 192.0.2.53:\n%s", logs)
 	}
 	if !strings.Contains(logs, "outbound connection to 192.0.2.53:8443") {
 		t.Fatalf("expected WireGuard outbound dial to 192.0.2.53:8443:\n%s", logs)

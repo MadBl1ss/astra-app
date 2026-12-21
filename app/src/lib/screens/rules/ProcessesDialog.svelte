@@ -42,6 +42,9 @@
       try {
         const r = await daemon.call('rules.processes');
         if (!alive) return;
+        // Show the daemon's process list immediately, then fill in icons and
+        // window titles once Win32 enrichment finishes.
+        all = mergeProcesses(r.processes, null);
         const enriched = await enrichProcesses(r.processes);
         if (!alive) return;
         all = mergeProcesses(r.processes, enriched);
@@ -82,11 +85,12 @@
           {@const key = p.path || p.name}
           {@const inList = have.has(p.name.toLowerCase())}
           {@const showExe = p.label.toLowerCase() !== p.name.toLowerCase()}
+          {@const spoken = showExe ? `${p.label} (${p.name})` : p.name}
           <li>
             <button
               type="button"
               disabled={inList}
-              aria-label={inList ? `${p.label} (${p.name}): ${t.inList}` : t.addTo(`${p.label} (${p.name})`, listTitle)}
+              aria-label={inList ? `${spoken}: ${t.inList}` : t.addTo(spoken, listTitle)}
               onclick={() => onadd(p.name)}
             >
               <span class="ico">

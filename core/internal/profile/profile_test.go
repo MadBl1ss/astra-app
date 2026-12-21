@@ -393,4 +393,23 @@ func TestApplyFetchRawBodyAndXrayExtraPersistence(t *testing.T) {
 	if p2.Servers[0].Via != proto.ViaSingBox || p2.Servers[0].Host != "fb.example.com" {
 		t.Errorf("unexpected fallback server: %+v", p2.Servers[0])
 	}
+
+	// When Fetch upgraded plain links to an enriched Xray JSON (both RawBody
+	// and Links populated), ApplyFetch uses RawBody with Xray enabled and
+	// falls back to Links when Xray is unavailable.
+	plainLinks := []string{"vless://" + uuid + "@fb.example.com:443?security=tls&sni=fb.example.com#🇩🇪 Plain Link"}
+	p3 := New()
+	sub3, _ := p3.AddSub("https://panel.example.com/sub/upgraded", "up")
+	if n, _, err := p3.ApplyFetch(sub3.ID, subs.Fetched{RawBody: rawBody, Links: plainLinks}, true, t0); err != nil || n != 1 {
+		t.Fatalf("ApplyFetch upgraded with xray: n=%d err=%v", n, err)
+	}
+	if p3.Servers[0].Via != proto.ViaXray || len(p3.Servers[0].XrayExtra) != 1 {
+		t.Errorf("expected upgraded Xray server with XrayExtra, got %+v", p3.Servers[0])
+	}
+	if n, _, err := p3.ApplyFetch(sub3.ID, subs.Fetched{RawBody: rawBody, Links: plainLinks}, false, t0); err != nil || n != 1 {
+		t.Fatalf("ApplyFetch upgraded fallback without xray: n=%d err=%v", n, err)
+	}
+	if p3.Servers[0].Via != proto.ViaSingBox || p3.Servers[0].Host != "fb.example.com" {
+		t.Errorf("expected Links fallback without xray, got %+v", p3.Servers[0])
+	}
 }

@@ -93,7 +93,78 @@ const COMMON_WEB_HOSTS = new Set([
   'chatgpt.com',
   'openai.com',
   'claude.ai',
+  'anthropic.com',
+  'deepseek.com',
+  'perplexity.ai',
+  'notion.so',
+  'notion.site',
+  'figma.com',
+  'miro.com',
+  'linkedin.com',
+  'medium.com',
+  'zoom.us',
+  'apple.com',
+  'microsoft.com',
+  'mozilla.org',
+  'npmjs.com',
+  'pypi.org',
+  'crates.io',
+  'pkg.go.dev',
+  'go.dev',
+  'rust-lang.org',
+  'ycombinator.com',
+  'atlassian.net',
+  'jira.com',
+  'trello.com',
+  'slack.com',
+  'dropbox.com',
+  'mega.nz',
+  'boosty.to',
+  'patreon.com',
+  'rutube.ru',
+  'hh.ru',
+  'rbc.ru',
+  'vc.ru',
+  'pikabu.ru',
+  '2gis.ru',
+  'dns-shop.ru',
+  'citilink.ru',
+  'epicgames.com',
+  'itch.io',
+  'soundcloud.com',
+  'vimeo.com',
+  'tiktok.com',
+  'pinterest.com',
 ]);
+
+// Known public DoH endpoints that users copy for Settings -> DNS, not VPN subscriptions.
+const DOH_HOSTS = new Set([
+  '1.1.1.1',
+  '1.0.0.1',
+  '1.1.1.2',
+  '1.1.1.3',
+  '8.8.8.8',
+  '8.8.4.4',
+  '9.9.9.9',
+  '149.112.112.112',
+  '94.140.14.14',
+  '94.140.15.15',
+  'cloudflare-dns.com',
+  'one.one.one.one',
+  'dns.google',
+  'dns.quad9.net',
+  'dns.adguard-dns.com',
+  'dns.adguard.com',
+  'dns.nextdns.io',
+  'doh.mullvad.net',
+  'dns.mullvad.net',
+  'doh.opendns.com',
+  'doh.cleanbrowsing.org',
+  'dns.controld.com',
+  'freedns.controld.com',
+]);
+
+const DOH_PATH = /\/(dns-query|resolve)\/?$/i;
 
 const NON_SUB_EXT = /\.(png|jpe?g|gif|webp|svg|ico|bmp|mp4|mp3|webm|mov|avi|mkv|pdf|zip|rar|7z|gz|tar|exe|msi|dmg|deb|rpm|css|m?js|html?|woff2?|ttf|otf)$/i;
 
@@ -245,9 +316,9 @@ export function detectClipboardLink(raw: string): ClipboardCandidate | null {
     if (!rest) return null;
     const cut = rest.search(/[/?#]/);
     const action = (cut >= 0 ? rest.slice(0, cut) : rest).toLowerCase();
-    if (action === 'routing' || action === 'autorouting') return null;
+    if (action === 'routing' || action === 'autorouting' || action.startsWith('crypt')) return null;
     // Require something meaningful after the action (a path, query, or base64 payload).
-    if (!innerFromApp(rest) && !action.startsWith('crypt')) return null;
+    if (!innerFromApp(rest)) return null;
     return {
       url: cleaned,
       name: '',
@@ -267,7 +338,7 @@ export function detectClipboardLink(raw: string): ClipboardCandidate | null {
       return null;
     }
     const host = u.hostname.toLowerCase();
-    if (!host || !host.includes('.') || host === '127.0.0.1' || host.endsWith('.local')) return null;
+    if (!host || isLocalOrPrivateHost(host)) return null;
 
     // Redirect pages that explicitly wrap a subscription/server link are always valid.
     const wrapped = innerFromPage(cleaned);
@@ -286,6 +357,7 @@ export function detectClipboardLink(raw: string): ClipboardCandidate | null {
 
     if ((u.pathname === '' || u.pathname === '/') && u.search === '') return null;
     if (NON_SUB_EXT.test(u.pathname)) return null;
+    if (DOH_HOSTS.has(host) || DOH_PATH.test(u.pathname)) return null;
     if (isCommonWebHost(host)) return null;
 
     return {
@@ -329,12 +401,17 @@ function finalizeImport(rawInner: string, outerName: string): ParsedImport | nul
     let url = inner;
     let name = outerName;
     const hash = url.indexOf('#');
-    if (hash >= 0) {
-      const frag = url.slice(hash + 1);
-      // Preserve Happ-style "#Name?fallback-url=..." intact so the daemon parses it.
-      if (!frag.includes('?')) {
-        if (!name) name = decodeFragName(frag);
-        url = url.slice(0, hash);
+    const encHash = hash < 0 ? url.toLowerCase().indexOf('%23') : -1;
+    if (hash >= 0 || encHash >= 0) {
+      const cut = hash >= 0 ? hash : encHash;
+      const frag = hash >= 0 ? url.slice(hash + 1) : decodePercentSafe(url.slice(encHash + 3));
+      if (!name) name = decodeFragName(frag);
+      // Preserve Happ-style "#Name?fallback-url=..." intact so the daemon parses
+      // fallback-url, while normalizing %23 to # for consistency.
+      if (frag.includes('?')) {
+        if (encHash >= 0) url = `${url.slice(0, cut)}#${frag}`;
+      } else {
+        url = url.slice(0, cut);
       }
     }
     try {
@@ -367,10 +444,22 @@ function hasServerPayload(serverLink: string): boolean {
 function importPreview(link: string, kind: LinkKind): string {
   const scheme = schemeOf(link) ?? '';
   if (kind === 'server') {
+    if (scheme === 'vmess') return 'vmess';
     const base = link.split('#')[0] ?? '';
+    const body = base.slice(scheme.length + 3);
+    if (scheme === 'ss' && !body.includes('@')) {
+      // Legacy ss://BASE64(method:password@host:port) carries credentials before
+      // any '@': decode only to extract the host, never show the raw base64 blob.
+      const token = body.split(/[/?]/)[0] ?? '';
+      const host = decodeLegacySsHost(token);
+      return host ? `ss · ${host}` : 'ss';
+    }
     const match = /^[a-z0-9+.-]+:\/\/(?:[^@\s]*@)?(\[[^\]]+\]|[^:/?#\s]+)/i.exec(base);
     const host = match?.[1];
-    if (scheme === 'vmess') return 'vmess';
+    // Without '@' a dotless non-IPv6 authority is likely an opaque base64 payload.
+    if (host && !body.includes('@') && !host.includes('.') && !host.startsWith('[')) {
+      return scheme;
+    }
     return host ? `${scheme} · ${host}` : scheme;
   }
   if (scheme === 'http' || scheme === 'https') {
@@ -393,6 +482,64 @@ function importPreview(link: string, kind: LinkKind): string {
     }
   }
   return `${scheme}://…`;
+}
+
+function decodeLegacySsHost(token: string): string | null {
+  try {
+    const bin = atob(token.replaceAll('-', '+').replaceAll('_', '/'));
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+    const at = decoded.lastIndexOf('@');
+    if (at < 0) return null;
+    const hostPort = decoded.slice(at + 1);
+    const match = /^(\[[^\]]+\]|[^:/?#\s]+)/.exec(hostPort);
+    return match?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function isLocalOrPrivateHost(host: string): boolean {
+  if (host.startsWith('[') && host.endsWith(']')) {
+    const ip6 = host.slice(1, -1).toLowerCase();
+    return (
+      ip6 === '::' ||
+      ip6 === '::1' ||
+      ip6.startsWith('fe80:') ||
+      ip6.startsWith('fc') ||
+      ip6.startsWith('fd') ||
+      /^::ffff:(?:7f[0-9a-f]{2}|a[0-9a-f]{2}|c0a8|ac1[0-9a-f]|a9fe|0+):[0-9a-f]{1,4}$/i.test(ip6)
+    );
+  }
+  if (
+    !host.includes('.') ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home.arpa')
+  ) {
+    return true;
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+function decodePercentSafe(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 function isCommonWebHost(host: string): boolean {

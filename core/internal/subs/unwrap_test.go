@@ -47,6 +47,7 @@ func TestUnwrapFindsTheSubscription(t *testing.T) {
 		{"happ keeps the address's query", "happ://add/https://panel.example.com/sub?token=abc123&flag=1",
 			"https://panel.example.com/sub?token=abc123&flag=1", ""},
 		{"happ, name with its options", "happ://add/" + subAddr + "#VPN?fallback-url=x", subAddr, "VPN"},
+		{"bare url with fallback-url fragment", subAddr + "#VPN?fallback-url=https://backup.example.com/sub", subAddr, "VPN"},
 		{"v2raytun", "v2raytun://import/" + subAddr, subAddr, ""},
 		{"hiddify import with name", "hiddify://import/" + subAddr + "#%D0%9C%D0%BE%D0%B9%20VPN", subAddr, "Мой VPN"},
 		{"hiddify import, name unencoded", "hiddify://import/" + subAddr + "#Мой VPN", subAddr, "Мой VPN"},
@@ -151,6 +152,8 @@ func TestUnwrapExtractsHappFallbackURL(t *testing.T) {
 		"happ://add/" + subAddr + "#Мой VPN?fallback-url=" + backup,
 		"happ://add/" + subAddr + "#%D0%9C%D0%BE%D0%B9%20VPN?fallback-url=" + enc(backup),
 		"happ://add/" + subAddr + "%23%D0%9C%D0%BE%D0%B9%20VPN%3Ffallback-url%3D" + enc(backup),
+		subAddr + "#Мой VPN?fallback-url=" + backup,
+		subAddr + "#%D0%9C%D0%BE%D0%B9%20VPN?fallback-url=" + enc(backup),
 	} {
 		got, err := Unwrap(in)
 		if err != nil {

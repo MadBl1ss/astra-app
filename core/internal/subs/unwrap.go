@@ -191,6 +191,20 @@ func finish(out Unwrapped, link string, wraps int) (Unwrapped, error) {
 				out.FallbackURL = fb
 			}
 		}
+	} else if base, frag, ok := strings.Cut(link, "#"); ok {
+		// A bare https:// address normally keeps its fragment so existing
+		// subscriptions keep matching themselves, except when the fragment
+		// carries Happ's explicit ?fallback-url= option (e.g. pre-filled from
+		// an astra:// deep link).
+		if name, fb := parseFrag(frag); fb != "" {
+			link = base
+			if out.Name == "" {
+				out.Name = name
+			}
+			if out.FallbackURL == "" {
+				out.FallbackURL = fb
+			}
+		}
 	}
 	u, err := url.Parse(link)
 	if err != nil || u.Hostname() == "" {
