@@ -35,8 +35,8 @@
   const active = $derived(inView && visible && win.shown);
   const preview = $derived(hovered ?? value);
 
-  // Compile the shaders only when the picker is reached. Keep the canvases
-  // when scrolling away, but run just the one preview the user is looking at.
+  // Compile the shaders only when the picker is reached, suspend canvases when
+  // scrolled out of view or hidden, and animate only the active preview.
   $effect(() => {
     if (!group) return;
     const observer = new IntersectionObserver(([entry]) => {

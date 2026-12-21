@@ -66,10 +66,17 @@ pub struct Store {
 
 impl Store {
     pub fn load(app: &AppHandle) -> Self {
-        let dir = app
-            .path()
-            .app_config_dir()
-            .unwrap_or_else(|_| std::env::temp_dir().join("astra"));
+        let dir = app.path().app_config_dir().unwrap_or_else(|_| {
+            #[cfg(unix)]
+            if let Some(base) = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            {
+                return base.join("astra");
+            }
+            std::env::temp_dir().join("astra")
+        });
         Self::load_at(dir.join(FILENAME))
     }
 
@@ -85,29 +92,27 @@ impl Store {
         self.current.lock().unwrap().clone()
     }
 
-    pub fn apply(&self, patch: ShellPrefsPatch) -> Result<ShellPrefs, String> {
-        let next = {
-            let mut guard = self.current.lock().unwrap();
-            let mut updated = guard.clone();
-            if let Some(unload) = patch.unload_in_tray {
-                updated.unload_in_tray = unload;
+    pub fn apply(&self, patch: ShellPrefsPatch) -> Result<(ShellPrefs, ShellPrefs), String> {
+        let mut guard = self.current.lock().unwrap();
+        let prev = guard.clone();
+        let mut updated = prev.clone();
+        if let Some(unload) = patch.unload_in_tray {
+            updated.unload_in_tray = unload;
+        }
+        if let Some(sys) = patch.system_toasts {
+            updated.system_toasts = Some(sys);
+        }
+        if let Some(theme) = patch.theme {
+            if theme == "dark" || theme == "light" {
+                updated.theme = theme;
             }
-            if let Some(sys) = patch.system_toasts {
-                updated.system_toasts = Some(sys);
-            }
-            if let Some(theme) = patch.theme {
-                if theme == "dark" || theme == "light" {
-                    updated.theme = theme;
-                }
-            }
-            if updated == *guard {
-                return Ok(updated);
-            }
-            write_atomic(&self.path, &updated)?;
-            *guard = updated.clone();
-            updated
-        };
-        Ok(next)
+        }
+        if updated == prev {
+            return Ok((prev, updated));
+        }
+        write_atomic(&self.path, &updated)?;
+        *guard = updated.clone();
+        Ok((prev, updated))
     }
 }
 
@@ -142,13 +147,12 @@ pub fn shell_prefs_get(store: State<'_, Store>) -> ShellPrefs {
 }
 
 #[tauri::command]
-pub fn shell_prefs_set(
+pub async fn shell_prefs_set(
     app: AppHandle,
     store: State<'_, Store>,
     patch: ShellPrefsPatch,
 ) -> Result<ShellPrefs, String> {
-    let prev = store.get();
-    let next = store.apply(patch)?;
+    let (prev, next) = store.apply(patch)?;
     if prev.unload_in_tray != next.unload_in_tray {
         crate::tray::on_unload_pref_changed(&app, next.unload_in_tray);
     }
@@ -186,18 +190,19 @@ mod tests {
     fn persists_partial_patches_and_ignores_invalid_theme() {
         let path = temp_path("persist");
         let store = Store::load_at(path.clone());
-        let updated = store
+        let (prev, updated) = store
             .apply(ShellPrefsPatch {
                 unload_in_tray: Some(false),
                 system_toasts: Some(true),
                 theme: Some("light".into()),
             })
             .unwrap();
+        assert!(prev.unload_in_tray);
         assert!(!updated.unload_in_tray);
         assert_eq!(updated.system_toasts, Some(true));
         assert_eq!(updated.theme, "light");
 
-        let ignored = store
+        let (_, ignored) = store
             .apply(ShellPrefsPatch {
                 theme: Some("neon".into()),
                 ..Default::default()

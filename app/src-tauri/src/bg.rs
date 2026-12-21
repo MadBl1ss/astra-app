@@ -7,7 +7,6 @@
 //! WebView2 processes are needed while Astra sits in the tray.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +33,7 @@ const LABEL_SERVER: &str = "Сервер";
 const LABEL_NO_FAVORITES: &str = "Нет избранных: отметь звёздочкой в «Серверах»";
 const LABEL_QUIT: &str = "Выход";
 const TOOLTIP_NO_DAEMON: &str = "Astra: служба не отвечает";
+const ERR_LINK: &str = "Служба не ответила. Попробуй ещё раз.";
 
 enum Action {
     ToggleVpn,
@@ -104,8 +104,8 @@ pub struct GuardState {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SelectedServer {
-    pub selected: String,
-    pub ping: Option<u64>,
+    pub selected: Option<String>,
+    pub ping: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -115,7 +115,7 @@ pub struct Server {
     pub name: String,
     pub favorite: bool,
     pub order: i64,
-    pub ping: Option<u64>,
+    pub ping: Option<i64>,
     pub alive: bool,
 }
 
@@ -255,7 +255,11 @@ pub fn derive_tray(state: Option<&DaemonState>) -> TrayView {
         }
     };
 
-    let selected = s.servers.iter().find(|x| x.id == s.server.selected);
+    let selected = s
+        .server
+        .selected
+        .as_deref()
+        .and_then(|id| s.servers.iter().find(|x| x.id == id));
     let detail = if s.vpn.phase == "off" {
         None
     } else {
@@ -286,7 +290,7 @@ pub fn derive_tray(state: Option<&DaemonState>) -> TrayView {
             ServerItem {
                 id: x.id.clone(),
                 label,
-                checked: x.id == s.server.selected,
+                checked: s.server.selected.as_deref() == Some(x.id.as_str()),
             }
         })
         .collect();
@@ -319,7 +323,7 @@ fn apply_tray(app: &AppHandle, view: &TrayView, frame: &str) {
 
 // ---- Connection loop ----
 
-struct SharedState {
+struct BgState {
     desired_on: bool,
     quiet_fullscreen: bool,
     last_view: Option<TrayView>,
@@ -327,29 +331,26 @@ struct SharedState {
 
 async fn run(app: AppHandle, mut inbox: mpsc::UnboundedReceiver<Action>) {
     let address = bridge::address();
-    let shared = Arc::new(Mutex::new(SharedState {
+    let mut state = BgState {
         desired_on: false,
         quiet_fullscreen: true,
         last_view: None,
-    }));
+    };
     let mut pause = PAUSE_MIN;
 
     loop {
         if let Ok(stream) = bridge::connect(&address).await {
             pause = PAUSE_MIN;
-            if !pump(&app, stream, &shared, &mut inbox).await {
+            if !pump(&app, stream, &mut state, &mut inbox).await {
                 return;
             }
         }
 
         // Reflect disconnected state in the tray.
-        {
-            let mut st = shared.lock().unwrap();
-            let view = TrayView::disconnected();
-            if st.last_view.as_ref() != Some(&view) {
-                apply_tray(&app, &view, view.icon);
-                st.last_view = Some(view);
-            }
+        let view = TrayView::disconnected();
+        if state.last_view.as_ref() != Some(&view) {
+            apply_tray(&app, &view, view.icon);
+            state.last_view = Some(view);
         }
 
         let sleep = time::sleep(pause);
@@ -358,10 +359,9 @@ async fn run(app: AppHandle, mut inbox: mpsc::UnboundedReceiver<Action>) {
             tokio::select! {
                 _ = &mut sleep => break,
                 action = inbox.recv() => match action {
-                    Some(Action::IncidentAction { .. }) => {
-                        toasts::on_action_failed(&app, "Служба не ответила. Попробуй ещё раз.");
+                    Some(Action::ToggleVpn | Action::SelectServer(_) | Action::IncidentAction { .. }) => {
+                        toasts::on_action_failed(&app, ERR_LINK);
                     }
-                    Some(_) => {}
                     None => return,
                 }
             }
@@ -374,8 +374,7 @@ async fn run(app: AppHandle, mut inbox: mpsc::UnboundedReceiver<Action>) {
 enum PendingKind {
     Hello,
     Subscribe,
-    IncidentAction,
-    Silent,
+    Action,
 }
 
 async fn write_rpc<W: AsyncWrite + Unpin>(
@@ -403,7 +402,7 @@ async fn write_rpc<W: AsyncWrite + Unpin>(
 async fn pump<S>(
     app: &AppHandle,
     stream: S,
-    shared: &Arc<Mutex<SharedState>>,
+    bg_state: &mut BgState,
     inbox: &mut mpsc::UnboundedReceiver<Action>,
 ) -> bool
 where
@@ -437,10 +436,9 @@ where
         tokio::select! {
             _ = pulse.tick(), if pulsing => {
                 dim = !dim;
-                let view = shared.lock().unwrap().last_view.clone();
-                if let Some(view) = view {
+                if let Some(view) = bg_state.last_view.as_ref() {
                     if view.icon == "connecting" {
-                        apply_tray(app, &view, if dim { "connecting-dim" } else { "connecting" });
+                        apply_tray(app, view, if dim { "connecting-dim" } else { "connecting" });
                     } else {
                         pulsing = false;
                     }
@@ -461,16 +459,13 @@ where
                                             let view = derive_tray(Some(&state));
                                             let quiet = state.settings.quiet_fullscreen;
                                             let desired_on = state.vpn.desired == "on";
-                                            let changed = {
-                                                let mut st = shared.lock().unwrap();
-                                                st.desired_on = desired_on;
-                                                st.quiet_fullscreen = quiet;
-                                                if st.last_view.as_ref() != Some(&view) {
-                                                    st.last_view = Some(view.clone());
-                                                    true
-                                                } else {
-                                                    false
-                                                }
+                                            bg_state.desired_on = desired_on;
+                                            bg_state.quiet_fullscreen = quiet;
+                                            let changed = if bg_state.last_view.as_ref() != Some(&view) {
+                                                bg_state.last_view = Some(view.clone());
+                                                true
+                                            } else {
+                                                false
                                             };
                                             toasts::set_quiet_fullscreen(app, quiet);
                                             if changed {
@@ -528,10 +523,9 @@ where
                                 // Protocol mismatch: stay connected silently so the tray
                                 // reflects the problem and does not spin in a reconnect loop.
                                 let view = TrayView::disconnected();
-                                let mut st = shared.lock().unwrap();
-                                if st.last_view.as_ref() != Some(&view) {
+                                if bg_state.last_view.as_ref() != Some(&view) {
                                     apply_tray(app, &view, view.icon);
-                                    st.last_view = Some(view);
+                                    bg_state.last_view = Some(view);
                                 }
                                 continue;
                             }
@@ -549,24 +543,29 @@ where
                                 return true;
                             }
                         }
-                        PendingKind::Subscribe | PendingKind::Silent => {}
-                        PendingKind::IncidentAction => {
+                        PendingKind::Subscribe => {}
+                        PendingKind::Action => {
                             if let Some(body) = err_msg {
                                 toasts::on_action_failed(app, &body);
                             }
                         }
                     }
                 }
-                _ => return true,
+                _ => {
+                    if pending.values().any(|k| matches!(k, PendingKind::Action)) {
+                        toasts::on_action_failed(app, ERR_LINK);
+                    }
+                    return true;
+                }
             },
             action = inbox.recv() => match action {
                 Some(Action::ToggleVpn) => {
-                    let desired_on = shared.lock().unwrap().desired_on;
-                    let method = if desired_on { "vpn.stop" } else { "vpn.start" };
-                    if write_rpc(&mut writer, &mut seq, &mut pending, PendingKind::Silent, method, json!({}))
+                    let method = if bg_state.desired_on { "vpn.stop" } else { "vpn.start" };
+                    if write_rpc(&mut writer, &mut seq, &mut pending, PendingKind::Action, method, json!({}))
                         .await
                         .is_err()
                     {
+                        toasts::on_action_failed(app, ERR_LINK);
                         return true;
                     }
                 }
@@ -575,13 +574,14 @@ where
                         &mut writer,
                         &mut seq,
                         &mut pending,
-                        PendingKind::Silent,
+                        PendingKind::Action,
                         "server.select",
                         json!({ "id": id }),
                     )
                     .await
                     .is_err()
                     {
+                        toasts::on_action_failed(app, ERR_LINK);
                         return true;
                     }
                 }
@@ -590,14 +590,14 @@ where
                         &mut writer,
                         &mut seq,
                         &mut pending,
-                        PendingKind::IncidentAction,
+                        PendingKind::Action,
                         "incident.action",
                         json!({ "id": id, "action": action }),
                     )
                     .await
                     .is_err()
                     {
-                        toasts::on_action_failed(app, "Служба не ответила. Попробуй ещё раз.");
+                        toasts::on_action_failed(app, ERR_LINK);
                         return true;
                     }
                 }
@@ -632,7 +632,7 @@ mod tests {
                 blocking: false,
             },
             server: SelectedServer {
-                selected: "nl-1".into(),
+                selected: Some("nl-1".into()),
                 ping: Some(84),
             },
             servers: vec![
@@ -732,5 +732,31 @@ mod tests {
         s.proto = 99;
         let wrong = derive_tray(Some(&s));
         assert!(!wrong.can_toggle);
+    }
+
+    #[test]
+    fn deserializes_empty_profile_with_null_selected_server() {
+        // Mirrors core/proto/testdata/fixtures/empty.json where `server.selected` is null.
+        let raw = json!({
+            "proto": 1,
+            "version": "0.2.8",
+            "rev": 1,
+            "vpn": { "desired": "off", "phase": "off", "since": null, "mode": "rule" },
+            "health": { "verdict": "settling" },
+            "guard": { "enabled": true, "engaged": false, "blocking": false },
+            "server": { "selected": null, "ping": null, "pingAt": null },
+            "servers": [],
+            "settings": { "quietFullscreen": false }
+        });
+        let state: DaemonState = serde_json::from_value(raw).expect("empty state must deserialize");
+        assert_eq!(state.server.selected, None);
+        assert!(!state.settings.quiet_fullscreen);
+
+        let view = derive_tray(Some(&state));
+        assert_eq!(view.icon, "off");
+        assert_eq!(view.tooltip, "Astra: Выключено");
+        assert_eq!(view.toggle_label, "Включить VPN");
+        assert!(view.can_toggle);
+        assert!(view.servers.is_empty());
     }
 }

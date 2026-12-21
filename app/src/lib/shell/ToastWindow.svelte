@@ -10,11 +10,13 @@
   import { EMPTY_VIEW, TOASTS_EVENTS, type ShowPayload } from './toastwire';
 
   let view = $state(EMPTY_VIEW);
+  let received = $state(false);
   let box: HTMLDivElement;
   let last = -1;
 
   /** Tells the shell how tall the window must be; 0 hides it. */
   function place(): void {
+    if (!received || !box) return;
     const height = view.cards.length === 0 && view.more === 0 ? 0 : Math.ceil(box.getBoundingClientRect().height);
     if (height === last) return;
     last = height;
@@ -25,24 +27,37 @@
   // the first card is measured right after it is in the page.
   $effect(() => {
     void view;
+    if (!received) return;
     void tick().then(place);
   });
 
   onMount(() => {
-    const off = listen<ShowPayload>(TOASTS_EVENTS.show, (event) => {
+    let alive = true;
+    let stop: (() => void) | undefined;
+
+    // Wait until the listener is registered before announcing readiness: the
+    // toast window is created lazily when a card arrives, so an early `ready`
+    // event could otherwise race ahead of `listen` and miss the first card.
+    void listen<ShowPayload>(TOASTS_EVENTS.show, (event) => {
       document.documentElement.dataset.theme = event.payload.theme;
       view = event.payload.view;
+      received = true;
+    }).then((unlisten) => {
+      if (!alive) {
+        unlisten();
+        return;
+      }
+      stop = unlisten;
+      void emit(TOASTS_EVENTS.ready);
     });
-    // Whatever is on screen already, in case this page loaded after the
-    // main one had sent it.
-    void emit(TOASTS_EVENTS.ready);
 
     // Cards that leave shrink the stack only when their animation is over.
     const measure = new ResizeObserver(place);
     measure.observe(box);
     return () => {
+      alive = false;
       measure.disconnect();
-      void off.then((stop) => stop());
+      stop?.();
     };
   });
 </script>

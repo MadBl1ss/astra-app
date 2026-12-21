@@ -112,6 +112,7 @@
   }
 
   let gl: WebGL2RenderingContext | null = null;
+  let ownedContext: { el: HTMLCanvasElement; gl: WebGL2RenderingContext } | null = null;
   let compiled = $state.raw<CompiledProgram | null>(null);
 
   function compileShader(ctx: WebGL2RenderingContext, type: number, source: string): WebGLShader | null {
@@ -187,6 +188,7 @@
       preserveDrawingBuffer: true,
       powerPreference: 'low-power',
     });
+    ownedContext = gl ? { el, gl } : null;
     const fragment = visual === 'horizon' ? HORIZON_FRAGMENT_SRC : ORB_FRAGMENT_SRC;
     compiled = gl ? createProgram(gl, fragment) : null;
 
@@ -202,14 +204,28 @@
     return () => {
       el.removeEventListener('webglcontextlost', onLost);
       el.removeEventListener('webglcontextrestored', onRestored);
-      if (gl && compiled) gl.deleteProgram(compiled.program);
-      // Drop the WebGL2 context on unmount so VRAM is freed immediately;
-      // remounting creates a fresh <canvas> with a healthy context.
-      gl?.getExtension('WEBGL_lose_context')?.loseContext();
-      el.width = 0;
-      el.height = 0;
+      if (gl && compiled && !gl.isContextLost()) gl.deleteProgram(compiled.program);
       compiled = null;
       gl = null;
+    };
+  });
+
+  // Drop the WebGL2 context only when the <canvas> element itself unmounts
+  // (on suspend or component teardown). Keeping this separate from the program
+  // effect ensures `webglcontextrestored` (`contextRev++`) and `visual`
+  // switches on the same canvas never lose the live context.
+  $effect(() => {
+    const el = canvas;
+    if (!el) return;
+    return () => {
+      if (ownedContext?.el === el) {
+        if (!ownedContext.gl.isContextLost()) {
+          ownedContext.gl.getExtension('WEBGL_lose_context')?.loseContext();
+        }
+        ownedContext = null;
+      }
+      el.width = 0;
+      el.height = 0;
     };
   });
 
@@ -390,7 +406,7 @@
   }
 
   $effect(() => {
-    void [contextRev, box.w, box.h, compiled];
+    void [contextRev, compiled];
     if (!canvas || suspended || !active || calm || still || (!compiled && visual === 'horizon')) return;
     // Keep draw's reactive reads out of this effect so traffic updates don't restart the loop.
     let drawn = 0;

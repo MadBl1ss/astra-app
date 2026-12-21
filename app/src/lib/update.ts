@@ -100,6 +100,7 @@ export const ONLINE_SETTLE_MS = 2_000;
 
 export const SHOWN_KEY = 'strelka.update.shown';
 export const PENDING_KEY = 'strelka.update.pending';
+export const LAST_CHECK_KEY = 'strelka.update.lastCheck';
 
 type CheckResult = { ok: true; available: UpdateInfo | null } | { ok: false; error: string };
 
@@ -290,15 +291,23 @@ export class UpdateController {
     this.#retryStep = 0;
     this.#lastTick = this.#env.now();
     this.#afterRestart();
-    this.#emit();
-    // After a missed update the retry button needs the offer at once.
-    this.#firstTimer = this.#env.setTimeout(
-      () => {
-        this.#firstTimer = null;
-        void this.check();
-      },
-      this.phase === 'missed' ? 0 : FIRST_CHECK_MS,
-    );
+    const cachedAt = this.phase === 'missed' ? null : this.#readLastCheck(this.#lastTick);
+    if (cachedAt !== null) {
+      this.lastCheck = { at: cachedAt, error: null };
+      this.#freshAt = cachedAt;
+      this.#initialDone = true;
+      this.#emit();
+    } else {
+      this.#emit();
+      // After a missed update the retry button needs the offer at once.
+      this.#firstTimer = this.#env.setTimeout(
+        () => {
+          this.#firstTimer = null;
+          void this.check();
+        },
+        this.phase === 'missed' ? 0 : FIRST_CHECK_MS,
+      );
+    }
     this.#wakeInterval = this.#env.setInterval(() => this.#onTick(), WAKE_TICK_MS);
   }
 
@@ -528,6 +537,14 @@ export class UpdateController {
         this.#freshAt = at;
         this.lastCheck = { at, error: null };
         this.#retryStep = 0;
+        // Persist recent up-to-date checks across tray window unloads so
+        // reopening the window does not re-query GitHub every few minutes.
+        // When an update is available, clear the cache so reopening still
+        // fetches and surfaces the badge.
+        this.#env.storage.set(
+          LAST_CHECK_KEY,
+          found === null ? JSON.stringify({ at, version: this.#env.currentVersion() }) : null,
+        );
       } catch (err) {
         error = explain(err, 'check');
         this.lastCheck = { at: this.#env.now(), error };
@@ -655,6 +672,27 @@ export class UpdateController {
     this.installed = ok ? current : pending;
     this.phase = ok ? 'done' : 'missed';
     this.open = true;
+  }
+
+  /** Restores the last up-to-date check timestamp if still within CHECK_EVERY_MS. */
+  #readLastCheck(now: number): number | null {
+    const raw = this.#env.storage.get(LAST_CHECK_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as { at?: unknown; version?: unknown };
+      if (
+        parsed.version === this.#env.currentVersion() &&
+        typeof parsed.at === 'number' &&
+        Number.isFinite(parsed.at) &&
+        parsed.at <= now &&
+        now - parsed.at < CHECK_EVERY_MS
+      ) {
+        return parsed.at;
+      }
+    } catch {
+      // Ignore malformed stored timestamp.
+    }
+    return null;
   }
 
   #emit(): void {

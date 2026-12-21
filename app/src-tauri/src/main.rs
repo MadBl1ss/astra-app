@@ -113,6 +113,9 @@ fn main() {
             WindowEvent::Destroyed if window.label() == tray::WINDOW => {
                 tray::on_main_destroyed(window.app_handle());
             }
+            WindowEvent::Destroyed if window.label() == toasts::LABEL => {
+                toasts::on_window_destroyed(window.app_handle());
+            }
             _ => {}
         })
         .build(tauri::generate_context!())

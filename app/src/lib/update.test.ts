@@ -20,6 +20,7 @@ const {
   CHECK_EVERY_MS,
   FIRST_CHECK_MS,
   INSTALL_STALE_MS,
+  LAST_CHECK_KEY,
   OFFER_STALE_MS,
   ONLINE_SETTLE_MS,
   PENDING_KEY,
@@ -601,4 +602,61 @@ test('parseReleaseNotes joins wrapped indented bullet lines into one item', () =
     { item: false, text: 'Строка 2.' },
   ]);
   assert.deepEqual(parseReleaseNotes('   \n\n  '), []);
+});
+
+test('recent up-to-date check persists across window unload/reopen and re-checks after 6h', async () => {
+  const { clock, store, ctrl } = makeHarness('0.2.8');
+  let latest: UpdateInfo | null = null;
+  let checks = 0;
+  const source: UpdateSource = {
+    async check() {
+      checks += 1;
+      return latest;
+    },
+    async download() {},
+    async install() {},
+  };
+
+  ctrl.attach(source, true);
+  await clock.advance(FIRST_CHECK_MS);
+  assert.equal(checks, 1);
+  assert.ok(store.get(LAST_CHECK_KEY));
+  ctrl.dispose();
+
+  // Reopen 10 minutes later after tray unload: skips immediate GitHub check.
+  await clock.jump(10 * 60 * 1000);
+  const env2: UpdateEnv = {
+    now: () => clock.now,
+    currentVersion: () => '0.2.8',
+    storage: {
+      get: (k) => store.get(k) ?? null,
+      set: (k, v) => {
+        if (v === null) store.delete(k);
+        else store.set(k, v);
+      },
+    },
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    setInterval: clock.setInterval,
+    clearInterval: clock.clearInterval,
+  };
+  const ctrl2 = new UpdateController(env2, () => {});
+  ctrl2.attach(source, true);
+  await clock.advance(FIRST_CHECK_MS);
+  assert.equal(checks, 1);
+  assert.equal(ctrl2.lastCheck?.error, null);
+  ctrl2.dispose();
+
+  // Reopen after CHECK_EVERY_MS: performs a fresh check and offers the new release.
+  await clock.jump(CHECK_EVERY_MS);
+  latest = offer('0.2.9');
+  const ctrl3 = new UpdateController(env2, () => {});
+  ctrl3.attach(source, true);
+  await clock.advance(FIRST_CHECK_MS);
+  assert.equal(checks, 2);
+  assert.equal(ctrl3.available?.version, '0.2.9');
+  assert.equal(ctrl3.open, true);
+  // Available release clears cached up-to-date timestamp so future reopens keep checking.
+  assert.equal(store.get(LAST_CHECK_KEY), undefined);
+  ctrl3.dispose();
 });

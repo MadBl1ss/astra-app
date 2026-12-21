@@ -5,7 +5,6 @@
 //! pushes icon, tooltip, and favourite servers straight here, so the tray
 //! works even when no WebView2 window exists.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -64,39 +63,122 @@ pub struct Items {
     servers: Mutex<Vec<ServerItem>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LifecyclePhase {
+    Idle,
+    Creating,
+    Destroying,
+}
+
+#[derive(Debug)]
+struct LifecycleState {
+    generation: u64,
+    phase: LifecyclePhase,
+    reopen_after_destroy: bool,
+    show_after_create: bool,
+}
+
+impl Default for LifecycleState {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            phase: LifecyclePhase::Idle,
+            reopen_after_destroy: false,
+            show_after_create: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShowAction {
+    ShowExisting,
+    CreateNow,
+    Deferred,
+}
+
 /// Coordinates lazy creation, hide-to-tray grace timers, and safe destruction
-/// of the main WebView2 window.
+/// of the main WebView2 window under a single lock so hide/unload/show races
+/// cannot destroy a newly opened window or drop a reopen request.
 #[derive(Default)]
 pub struct WindowLifecycle {
-    generation: AtomicU64,
-    destroying: AtomicBool,
-    reopen_after_destroy: AtomicBool,
+    state: Mutex<LifecycleState>,
 }
 
 impl WindowLifecycle {
     fn bump(&self) -> u64 {
-        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+        let mut st = self.state.lock().unwrap();
+        st.generation += 1;
+        st.generation
     }
 
     fn current(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
+        self.state.lock().unwrap().generation
+    }
+
+    fn begin_show(&self, has_existing: bool) -> ShowAction {
+        let mut st = self.state.lock().unwrap();
+        st.generation += 1;
+        match st.phase {
+            LifecyclePhase::Destroying => {
+                st.reopen_after_destroy = true;
+                ShowAction::Deferred
+            }
+            LifecyclePhase::Creating => {
+                st.show_after_create = true;
+                ShowAction::Deferred
+            }
+            LifecyclePhase::Idle => {
+                if has_existing {
+                    ShowAction::ShowExisting
+                } else {
+                    st.phase = LifecyclePhase::Creating;
+                    st.show_after_create = true;
+                    ShowAction::CreateNow
+                }
+            }
+        }
+    }
+
+    fn begin_create(&self, show: bool) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if st.phase != LifecyclePhase::Idle {
+            return false;
+        }
+        st.phase = LifecyclePhase::Creating;
+        st.show_after_create = show;
+        true
+    }
+
+    fn finish_create(&self, ok: bool) -> bool {
+        let mut st = self.state.lock().unwrap();
+        st.phase = LifecyclePhase::Idle;
+        let show = std::mem::take(&mut st.show_after_create);
+        ok && show
+    }
+
+    fn begin_unload(&self, token: u64) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if st.generation != token || st.phase != LifecyclePhase::Idle {
+            return false;
+        }
+        st.phase = LifecyclePhase::Destroying;
+        st.reopen_after_destroy = false;
+        true
+    }
+
+    fn finish_destroy(&self) -> bool {
+        let mut st = self.state.lock().unwrap();
+        st.phase = LifecyclePhase::Idle;
+        std::mem::take(&mut st.reopen_after_destroy)
     }
 }
 
 /// Optional browser arguments shared by every WebView2 window in this process.
 /// WebView2 rejects a second controller whose arguments differ from the first.
-pub fn browser_args(app: &AppHandle) -> Option<String> {
-    if let Ok(args) = std::env::var("STRELKA_WEBVIEW_ARGS") {
-        if !args.trim().is_empty() {
-            return Some(args);
-        }
-    }
-    app.config()
-        .app
-        .windows
-        .iter()
-        .find(|w| w.label == WINDOW)
-        .and_then(|w| w.additional_browser_args.clone())
+pub fn browser_args() -> Option<String> {
+    std::env::var("STRELKA_WEBVIEW_ARGS")
+        .ok()
+        .filter(|args| !args.trim().is_empty())
 }
 
 /// Tells WebView2 whether the window is actually visible and lowers its memory
@@ -199,9 +281,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Lets the page or toast window bring the main window up.
+/// Lets the page or toast window bring the main window up. Async so window
+/// creation never runs synchronously inside a WebView2 IPC callback.
 #[tauri::command]
-pub fn main_show(app: AppHandle) {
+pub async fn main_show(app: AppHandle) {
     show_window(&app);
 }
 
@@ -211,10 +294,40 @@ pub fn is_main_visible(app: &AppHandle) -> bool {
         .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
 }
 
-/// Creates the main WebView2 window on demand (restoring saved geometry via
-/// `tauri-plugin-window-state`'s `on_window_ready` hook).
+fn present_window(app: &AppHandle, window: &WebviewWindow) {
+    set_webview_active(window, true);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    let _ = app.emit_to(WINDOW, EVENT_SHOWN, true);
+}
+
+/// Creates the main WebView2 window during `.setup()` (restoring saved geometry
+/// via `tauri-plugin-window-state`'s `on_window_ready` hook).
 pub fn create_main_window(app: &AppHandle, show: bool) -> Option<WebviewWindow> {
     if let Some(existing) = app.get_webview_window(WINDOW) {
+        if show {
+            present_window(app, &existing);
+        }
+        return Some(existing);
+    }
+    if let Some(life) = app.try_state::<WindowLifecycle>() {
+        if !life.begin_create(show) {
+            return None;
+        }
+    }
+    build_main_window(app, show)
+}
+
+fn build_main_window(app: &AppHandle, initial_show: bool) -> Option<WebviewWindow> {
+    if let Some(existing) = app.get_webview_window(WINDOW) {
+        let should_show = app
+            .try_state::<WindowLifecycle>()
+            .map(|l| l.finish_create(true))
+            .unwrap_or(initial_show);
+        if should_show {
+            present_window(app, &existing);
+        }
         return Some(existing);
     }
     if let Some(bridge) = app.try_state::<bridge::Bridge>() {
@@ -236,18 +349,18 @@ pub fn create_main_window(app: &AppHandle, show: bool) -> Option<WebviewWindow> 
         .visible(false)
         .background_color(bg_color);
 
-    if let Some(args) = browser_args(app) {
+    if let Some(args) = browser_args() {
         builder = builder.additional_browser_args(&args);
     }
 
     match builder.build() {
         Ok(window) => {
-            if show {
-                set_webview_active(&window, true);
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-                let _ = app.emit(EVENT_SHOWN, true);
+            let should_show = app
+                .try_state::<WindowLifecycle>()
+                .map(|l| l.finish_create(true))
+                .unwrap_or(initial_show);
+            if should_show {
+                present_window(app, &window);
             } else {
                 set_webview_active(&window, false);
             }
@@ -255,8 +368,14 @@ pub fn create_main_window(app: &AppHandle, show: bool) -> Option<WebviewWindow> 
         }
         Err(err) => {
             eprintln!("main window: {err}");
-            if let Some(bridge) = app.try_state::<bridge::Bridge>() {
-                bridge.set_active(false);
+            if let Some(life) = app.try_state::<WindowLifecycle>() {
+                let _ = life.finish_create(false);
+            }
+            // Only deactivate the bridge when no live main window exists.
+            if app.get_webview_window(WINDOW).is_none() {
+                if let Some(bridge) = app.try_state::<bridge::Bridge>() {
+                    bridge.set_active(false);
+                }
             }
             None
         }
@@ -264,24 +383,35 @@ pub fn create_main_window(app: &AppHandle, show: bool) -> Option<WebviewWindow> 
 }
 
 pub fn show_window(app: &AppHandle) {
-    if let Some(life) = app.try_state::<WindowLifecycle>() {
-        life.bump();
-        if life.destroying.load(Ordering::SeqCst) {
-            // Destruction of the previous main window is mid-flight; reopen as
-            // soon as `WindowEvent::Destroyed` completes.
-            life.reopen_after_destroy.store(true, Ordering::SeqCst);
-            return;
-        }
-    }
-
-    if let Some(window) = app.get_webview_window(WINDOW) {
-        set_webview_active(&window, true);
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        let _ = app.emit(EVENT_SHOWN, true);
+    let action = if let Some(life) = app.try_state::<WindowLifecycle>() {
+        life.begin_show(app.get_webview_window(WINDOW).is_some())
+    } else if app.get_webview_window(WINDOW).is_some() {
+        ShowAction::ShowExisting
     } else {
-        let _ = create_main_window(app, true);
+        ShowAction::CreateNow
+    };
+
+    match action {
+        ShowAction::Deferred => {}
+        ShowAction::ShowExisting => {
+            if let Some(window) = app.get_webview_window(WINDOW) {
+                present_window(app, &window);
+            } else {
+                // Window disappeared between checks; retry creation cleanly.
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    show_window(&handle);
+                });
+            }
+        }
+        ShowAction::CreateNow => {
+            // Always create WebView2 off the caller's thread so WebView2 IPC
+            // handlers and window/tray callbacks can never deadlock on Windows.
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = build_main_window(&handle, true);
+            });
+        }
     }
 }
 
@@ -299,7 +429,7 @@ pub fn hide_window(app: &AppHandle) {
     // usually ends with the user's session, without a chance to exit.
     // Hiding is the moment the user is done with the window: save now.
     let _ = app.save_window_state(remembered());
-    let _ = app.emit(EVENT_SHOWN, false);
+    let _ = app.emit_to(WINDOW, EVENT_SHOWN, false);
     set_webview_active(&window, false);
     let _ = window.hide();
 
@@ -314,14 +444,16 @@ pub fn hide_window(app: &AppHandle) {
 
 /// Called from `main.rs` when `WindowEvent::Destroyed` fires for `"main"`.
 pub fn on_main_destroyed(app: &AppHandle) {
-    let reopen = if let Some(life) = app.try_state::<WindowLifecycle>() {
-        life.destroying.store(false, Ordering::SeqCst);
-        life.reopen_after_destroy.swap(false, Ordering::SeqCst)
-    } else {
-        false
-    };
+    let reopen = app
+        .try_state::<WindowLifecycle>()
+        .is_some_and(|life| life.finish_destroy());
     if reopen {
-        show_window(app);
+        // Defer reopening until after `WindowEvent::Destroyed` finishes tearing
+        // down old window listeners and runtime entries for label `"main"`.
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            show_window(&handle);
+        });
     }
 }
 
@@ -373,16 +505,15 @@ fn unload_main(app: &AppHandle, token: u64) {
     let Some(life) = app.try_state::<WindowLifecycle>() else {
         return;
     };
-    if life.current() != token || is_main_visible(app) {
-        return;
-    }
-    if app.try_state::<update::Pending>().is_some_and(|u| u.is_busy()) {
+    if is_main_visible(app) || app.try_state::<update::Pending>().is_some_and(|u| u.is_busy()) {
         return;
     }
     let Some(window) = app.get_webview_window(WINDOW) else {
         return;
     };
-    life.destroying.store(true, Ordering::SeqCst);
+    if !life.begin_unload(token) {
+        return;
+    }
     if let Some(pending) = app.try_state::<deeplink::Pending>() {
         pending.reset();
     }
@@ -390,7 +521,15 @@ fn unload_main(app: &AppHandle, token: u64) {
         bridge.set_active(false);
     }
     if window.destroy().is_err() {
-        life.destroying.store(false, Ordering::SeqCst);
+        let reopen = life.finish_destroy();
+        if app.get_webview_window(WINDOW).is_some() {
+            if let Some(bridge) = app.try_state::<bridge::Bridge>() {
+                bridge.set_active(true);
+            }
+        }
+        if reopen {
+            show_window(app);
+        }
     }
     toasts::maybe_unload(app);
 }
@@ -480,4 +619,43 @@ fn set_servers(app: &AppHandle, items: &Items, servers: Vec<ServerItem>, empty: 
         }
     }
     *shown = servers;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn show_cancels_pending_unload_and_blocks_concurrent_create() {
+        let life = WindowLifecycle::default();
+        let token = life.bump();
+        assert_eq!(life.begin_show(true), ShowAction::ShowExisting);
+        assert!(!life.begin_unload(token));
+
+        assert_eq!(life.begin_show(false), ShowAction::CreateNow);
+        // Second show while creation is in flight must defer instead of building twice.
+        assert_eq!(life.begin_show(false), ShowAction::Deferred);
+        assert!(life.finish_create(true));
+        assert_eq!(life.begin_show(true), ShowAction::ShowExisting);
+    }
+
+    #[test]
+    fn show_during_destroy_defers_and_reopens_once() {
+        let life = WindowLifecycle::default();
+        let token = life.bump();
+        assert!(life.begin_unload(token));
+        assert_eq!(life.begin_show(false), ShowAction::Deferred);
+        assert!(life.finish_destroy());
+        // Consumed once: subsequent destroy does not spuriously reopen.
+        assert!(!life.finish_destroy());
+    }
+
+    #[test]
+    fn show_during_hidden_create_promotes_window_to_visible() {
+        let life = WindowLifecycle::default();
+        assert!(life.begin_create(false));
+        assert!(!life.begin_create(true));
+        assert_eq!(life.begin_show(false), ShowAction::Deferred);
+        assert!(life.finish_create(true));
+    }
 }

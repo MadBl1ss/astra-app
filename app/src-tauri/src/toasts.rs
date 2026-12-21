@@ -10,7 +10,7 @@
 //!   and click-to-open, used when the user enables "Системные уведомления" or
 //!   when the custom toast window fails to build.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -40,6 +40,8 @@ const EVENT_HOVER: &str = "toasts://hover";
 const EVENT_NOTICE: &str = "daemon://notice";
 
 const ACTION_FAILED_TITLE: &str = "Не получилось";
+const MAX_SYS_IDS: usize = 64;
+const SYS_ACTION_TYPE_ID: &str = "astra-toast";
 
 // ---- Wire payloads shared with ToastWindow.svelte ----
 
@@ -117,6 +119,9 @@ impl State {
         let before = (self.shown.len(), self.waiting.len());
         self.shown.retain(|c| c.id != id);
         self.waiting.retain(|c| c.id != id);
+        if self.shown.is_empty() {
+            self.paused_at = None;
+        }
         (self.shown.len(), self.waiting.len()) != before
     }
 
@@ -148,6 +153,10 @@ impl State {
         true
     }
 
+    fn clear_hover(&mut self) -> bool {
+        self.paused_at.take().is_some()
+    }
+
     fn expire(&mut self, now: u64) -> bool {
         if self.paused_at.is_some() {
             return false;
@@ -155,6 +164,9 @@ impl State {
         let before = self.shown.len();
         self.shown
             .retain(|c| c.sticky || now.saturating_sub(c.at) < SHOW_MS);
+        if self.shown.is_empty() {
+            self.paused_at = None;
+        }
         self.shown.len() != before
     }
 
@@ -215,6 +227,13 @@ fn now_ms() -> u64 {
 
 // ---- Managed ToastCenter ----
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowPhase {
+    Idle,
+    Creating,
+    Destroying,
+}
+
 struct Inner {
     state: State,
     quiet_fullscreen: bool,
@@ -223,15 +242,40 @@ struct Inner {
     theme: String,
     /// Cards already dispatched to system notifications (`card_id -> rev`).
     told: HashMap<String, u32>,
-    /// Maps system notification numeric id -> toast card id for action dispatch.
-    sys_ids: HashMap<i32, String>,
+    /// Bounded FIFO list of `(notification_id, card_id)` for action dispatch.
+    sys_ids: VecDeque<(i32, String)>,
     next_sys_id: i32,
     local_seq: u64,
     polling_busy: bool,
+    window_phase: WindowPhase,
+    recreate_after_destroy: bool,
+}
+
+impl Inner {
+    fn record_sys_id(&mut self, card_id: String) -> i32 {
+        let nid = self.next_sys_id;
+        self.next_sys_id = self.next_sys_id.wrapping_add(1).max(1);
+        while self.sys_ids.len() >= MAX_SYS_IDS {
+            self.sys_ids.pop_front();
+        }
+        self.sys_ids.push_back((nid, card_id));
+        nid
+    }
+
+    fn lookup_sys_id(&self, nid: i32) -> Option<String> {
+        self.sys_ids
+            .iter()
+            .rev()
+            .find(|(id, _)| *id == nid)
+            .map(|(_, card_id)| card_id.clone())
+    }
 }
 
 pub struct Center {
     inner: Mutex<Inner>,
+    /// Serializes `register_action_types` + `builder.show()` so we reuse one
+    /// fixed action-type slot instead of growing the plugin's map unboundedly.
+    sys_notify_lock: Mutex<()>,
     expire_gen: AtomicU64,
     unload_gen: AtomicU64,
 }
@@ -246,11 +290,14 @@ impl Center {
                 native_failed: false,
                 theme,
                 told: HashMap::new(),
-                sys_ids: HashMap::new(),
+                sys_ids: VecDeque::new(),
                 next_sys_id: 1,
                 local_seq: 0,
                 polling_busy: false,
+                window_phase: WindowPhase::Idle,
+                recreate_after_destroy: false,
             }),
+            sys_notify_lock: Mutex::new(()),
             expire_gen: AtomicU64::new(0),
             unload_gen: AtomicU64::new(0),
         }
@@ -298,7 +345,7 @@ pub fn init(app: &AppHandle, initial_prefs: &prefs::ShellPrefs) {
                 c.inner
                     .lock()
                     .ok()
-                    .and_then(|inner| inner.sys_ids.get(&nid).cloned())
+                    .and_then(|inner| inner.lookup_sys_id(nid))
             })
         });
         let action_id = performed.action_id();
@@ -435,6 +482,14 @@ fn act(app: &AppHandle, id: &str, action: &str) {
     }
 }
 
+enum SyncAction {
+    UseSystem { hover_cleared: bool },
+    ClearWindow { theme: String },
+    EmitWindow(ShowPayload),
+    SpawnCreate,
+    None,
+}
+
 fn sync(app: &AppHandle) {
     schedule_expiry(app);
     ensure_busy_poll(app);
@@ -442,58 +497,120 @@ fn sync(app: &AppHandle) {
     let Some(center) = app.try_state::<Center>() else {
         return;
     };
-    let (use_system, has_cards, theme, view) = {
-        let Ok(inner) = center.inner.lock() else {
+    let action = {
+        let Ok(mut inner) = center.inner.lock() else {
             return;
         };
         let view = inner.state.view();
         let has_cards = !view.cards.is_empty() || view.more > 0;
         let use_system = inner.system_pref || inner.native_failed;
-        (use_system, has_cards, inner.theme.clone(), view)
+        let theme = inner.theme.clone();
+
+        if use_system {
+            let hover_cleared = inner.state.clear_hover();
+            SyncAction::UseSystem { hover_cleared }
+        } else {
+            inner.told.clear();
+            if !has_cards {
+                SyncAction::ClearWindow { theme }
+            } else {
+                // Cancel any pending teardown of the toast window since a card is active.
+                center.unload_gen.fetch_add(1, Ordering::SeqCst);
+                match inner.window_phase {
+                    WindowPhase::Destroying => {
+                        inner.recreate_after_destroy = true;
+                        SyncAction::None
+                    }
+                    WindowPhase::Creating => SyncAction::None,
+                    WindowPhase::Idle => {
+                        if app.get_webview_window(LABEL).is_some() {
+                            SyncAction::EmitWindow(ShowPayload { view, theme })
+                        } else {
+                            inner.window_phase = WindowPhase::Creating;
+                            SyncAction::SpawnCreate
+                        }
+                    }
+                }
+            }
+        }
     };
 
-    if use_system {
-        // Hide/unload any existing custom toast window if user switched to system toasts.
-        if let Some(window) = app.get_webview_window(LABEL) {
-            hide(&window);
-            schedule_window_unload(app);
+    match action {
+        SyncAction::UseSystem { hover_cleared } => {
+            if hover_cleared {
+                schedule_expiry(app);
+            }
+            // Hide/unload any existing custom toast window if user switched to system toasts.
+            if let Some(window) = app.get_webview_window(LABEL) {
+                hide(&window);
+                schedule_window_unload(app);
+            }
+            send_system_notifications(app);
         }
-        send_system_notifications(app);
-        return;
-    }
-
-    // Clear `told` tracking while using custom window mode.
-    if let Ok(mut inner) = center.inner.lock() {
-        inner.told.clear();
-    }
-
-    if !has_cards {
-        if app.get_webview_window(LABEL).is_some() {
-            let _ = app.emit_to(
-                LABEL,
-                EVENT_SHOW,
-                ShowPayload {
-                    view: ToastView::default(),
-                    theme,
-                },
-            );
-            schedule_window_unload(app);
+        SyncAction::ClearWindow { theme } => {
+            if app.get_webview_window(LABEL).is_some() {
+                let _ = app.emit_to(
+                    LABEL,
+                    EVENT_SHOW,
+                    ShowPayload {
+                        view: ToastView::default(),
+                        theme,
+                    },
+                );
+                schedule_window_unload(app);
+            }
         }
-        return;
-    }
-
-    // Cancel any pending teardown of the toast window since a card is active.
-    center.unload_gen.fetch_add(1, Ordering::SeqCst);
-
-    if app.get_webview_window(LABEL).is_none() && !build_window(app) {
-        if let Ok(mut inner) = center.inner.lock() {
-            inner.native_failed = true;
+        SyncAction::EmitWindow(payload) => {
+            let _ = app.emit_to(LABEL, EVENT_SHOW, payload);
         }
-        send_system_notifications(app);
-        return;
+        SyncAction::SpawnCreate => {
+            // Create the toast WebView2 off the caller's thread so callers inside
+            // WebView2 IPC or UI callbacks never deadlock on Windows.
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                build_and_sync(&handle);
+            });
+        }
+        SyncAction::None => {}
     }
+}
 
-    let _ = app.emit_to(LABEL, EVENT_SHOW, ShowPayload { view, theme });
+fn build_and_sync(app: &AppHandle) {
+    let Some(center) = app.try_state::<Center>() else {
+        return;
+    };
+    match build_window(app) {
+        Ok(()) => {
+            let still_needed = center
+                .inner
+                .lock()
+                .ok()
+                .map(|mut inner| {
+                    inner.window_phase = WindowPhase::Idle;
+                    !inner.state.is_empty() && !inner.system_pref && !inner.native_failed
+                })
+                .unwrap_or(false);
+            if still_needed {
+                emit_to_window(app);
+            } else {
+                schedule_window_unload(app);
+            }
+        }
+        Err(tauri::Error::WindowLabelAlreadyExists(_)) => {
+            if let Ok(mut inner) = center.inner.lock() {
+                inner.window_phase = WindowPhase::Idle;
+            }
+            emit_to_window(app);
+        }
+        Err(err) => {
+            eprintln!("toast window: {err}");
+            if let Ok(mut inner) = center.inner.lock() {
+                inner.window_phase = WindowPhase::Idle;
+                inner.native_failed = true;
+            }
+            send_system_notifications(app);
+        }
+    }
 }
 
 fn emit_to_window(app: &AppHandle) {
@@ -535,18 +652,14 @@ fn send_system_notifications(app: &AppHandle) {
                 continue;
             }
             inner.told.insert(card.id.clone(), card.rev);
-            let nid = inner.next_sys_id;
-            inner.next_sys_id = inner.next_sys_id.wrapping_add(1).max(1);
-            if inner.sys_ids.len() > 64 {
-                inner.sys_ids.clear();
-            }
-            inner.sys_ids.insert(nid, card.id.clone());
+            let nid = inner.record_sys_id(card.id.clone());
             out.push((nid, card));
         }
         out
     };
 
     for (nid, card) in to_send {
+        let _notify_guard = center.sys_notify_lock.lock();
         let mut builder = app
             .notification()
             .builder()
@@ -554,16 +667,17 @@ fn send_system_notifications(app: &AppHandle) {
             .title(&card.title)
             .body(&card.body);
         if !card.actions.is_empty() {
-            let type_id = format!("toast-{nid}");
             let actions: Vec<Action> = card
                 .actions
                 .iter()
                 .map(|a| Action::builder(a.id.clone(), a.label.clone()).build())
                 .collect();
-            let _ = app
-                .notification()
-                .register_action_types(vec![ActionType::builder(type_id.clone()).actions(actions).build()]);
-            builder = builder.action_type_id(type_id);
+            let _ = app.notification().register_action_types(vec![
+                ActionType::builder(SYS_ACTION_TYPE_ID.to_string())
+                    .actions(actions)
+                    .build(),
+            ]);
+            builder = builder.action_type_id(SYS_ACTION_TYPE_ID);
         }
         let _ = builder.show();
     }
@@ -627,15 +741,18 @@ fn ensure_busy_poll(app: &AppHandle) {
             let Some(center) = handle.try_state::<Center>() else {
                 return;
             };
-            let empty = center
-                .inner
-                .lock()
-                .map(|i| i.state.waiting.is_empty())
-                .unwrap_or(true);
-            if empty {
-                if let Ok(mut inner) = center.inner.lock() {
+            let should_stop = {
+                let Ok(mut inner) = center.inner.lock() else {
+                    return;
+                };
+                if inner.state.waiting.is_empty() {
                     inner.polling_busy = false;
+                    true
+                } else {
+                    false
                 }
+            };
+            if should_stop {
                 return;
             }
             if !screen_busy() {
@@ -655,17 +772,63 @@ fn ensure_busy_poll(app: &AppHandle) {
     });
 }
 
-/// Destroys the toast window if no cards are visible, releasing its renderer
-/// process and GPU surface.
+/// Destroys the toast window if no cards need it (empty stack or system
+/// notification mode), releasing its renderer process and GPU surface.
 pub fn maybe_unload(app: &AppHandle) {
-    let empty = app
-        .try_state::<Center>()
-        .and_then(|c| c.inner.lock().ok().map(|i| i.state.is_empty()))
-        .unwrap_or(true);
-    if empty {
-        if let Some(window) = app.get_webview_window(LABEL) {
-            let _ = window.destroy();
+    let Some(center) = app.try_state::<Center>() else {
+        return;
+    };
+    let window = {
+        let Ok(mut inner) = center.inner.lock() else {
+            return;
+        };
+        let should_unload = inner.state.is_empty() || inner.system_pref || inner.native_failed;
+        if !should_unload || inner.window_phase != WindowPhase::Idle {
+            return;
         }
+        let Some(window) = app.get_webview_window(LABEL) else {
+            return;
+        };
+        inner.window_phase = WindowPhase::Destroying;
+        inner.recreate_after_destroy = false;
+        inner.state.clear_hover();
+        window
+    };
+    if window.destroy().is_err() {
+        let recreate = center
+            .inner
+            .lock()
+            .ok()
+            .map(|mut inner| {
+                inner.window_phase = WindowPhase::Idle;
+                std::mem::take(&mut inner.recreate_after_destroy)
+            })
+            .unwrap_or(false);
+        if recreate {
+            sync(app);
+        }
+    }
+}
+
+/// Called from `main.rs` when `WindowEvent::Destroyed` fires for `"toasts"`.
+pub fn on_window_destroyed(app: &AppHandle) {
+    let Some(center) = app.try_state::<Center>() else {
+        return;
+    };
+    let recreate = {
+        let Ok(mut inner) = center.inner.lock() else {
+            return;
+        };
+        inner.window_phase = WindowPhase::Idle;
+        inner.state.clear_hover();
+        let wanted = std::mem::take(&mut inner.recreate_after_destroy);
+        wanted || (!inner.state.is_empty() && !inner.system_pref && !inner.native_failed)
+    };
+    if recreate {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            sync(&handle);
+        });
     }
 }
 
@@ -688,16 +851,16 @@ fn schedule_window_unload(app: &AppHandle) {
 }
 
 /// Lazily builds the frameless transparent toast window.
-fn build_window(app: &AppHandle) -> bool {
+fn build_window(app: &AppHandle) -> tauri::Result<()> {
     let mut builder = WebviewWindowBuilder::new(
         app,
         LABEL,
         WebviewUrl::App("index.html?window=toasts".into()),
     );
-    if let Some(args) = tray::browser_args(app) {
+    if let Some(args) = tray::browser_args() {
         builder = builder.additional_browser_args(&args);
     }
-    let built = builder
+    let window = builder
         .title("Astra")
         .decorations(false)
         .transparent(true)
@@ -711,17 +874,9 @@ fn build_window(app: &AppHandle) -> bool {
         .focusable(false)
         .visible(false)
         .inner_size(WIDTH, 120.0)
-        .build();
-    match built {
-        Ok(window) => {
-            no_activate(&window);
-            true
-        }
-        Err(err) => {
-            eprintln!("toast window: {err}");
-            false
-        }
-    }
+        .build()?;
+    no_activate(&window);
+    Ok(())
 }
 
 /// Whether Astra's own toast window is available (has not failed to build).
@@ -933,5 +1088,35 @@ mod tests {
         let ids: Vec<&str> = view.cards.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, vec!["1", "3", "4"]);
         assert_eq!(view.more, 1);
+    }
+
+    #[test]
+    fn dismissing_last_card_while_hovered_clears_pause_for_future_toasts() {
+        let mut st = State::default();
+        st.receive(toast("a", "problem"), 1000, false);
+        st.hover(true, 2000);
+        assert!(st.dismiss("a"));
+        assert!(st.shown.is_empty());
+        assert_eq!(st.paused_at, None);
+
+        st.receive(toast("b", "info"), 5000, false);
+        assert_eq!(st.next_expiry(5000), Some(SHOW_MS));
+        assert!(st.expire(5000 + SHOW_MS));
+        assert!(st.shown.is_empty());
+    }
+
+    #[test]
+    fn sys_id_ring_evicts_oldest_without_clearing_recent_ids() {
+        let center = Center::new(true, "dark".into());
+        let mut inner = center.inner.lock().unwrap();
+        for i in 1..=70 {
+            inner.record_sys_id(format!("card-{i}"));
+        }
+        assert_eq!(inner.sys_ids.len(), MAX_SYS_IDS);
+        // Oldest 6 evicted; most recent 64 remain clickable.
+        assert_eq!(inner.lookup_sys_id(1), None);
+        assert_eq!(inner.lookup_sys_id(6), None);
+        assert_eq!(inner.lookup_sys_id(7).as_deref(), Some("card-7"));
+        assert_eq!(inner.lookup_sys_id(70).as_deref(), Some("card-70"));
     }
 }

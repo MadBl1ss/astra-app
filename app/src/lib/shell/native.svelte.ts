@@ -108,15 +108,8 @@ async function syncShellPrefs(): Promise<void> {
   toasts.ownWindow = await invoke<boolean>('toasts_native').catch(() => false);
 
   const saved = await invoke<ShellPrefs>('shell_prefs_get').catch(() => null);
-  if (saved) {
-    if (saved.systemToasts === null) {
-      // One-time migration from older installs that kept this only in localStorage.
-      void invoke('shell_prefs_set', {
-        patch: { systemToasts: toasts.systemPref, theme: theme.resolved } satisfies ShellPrefsPatch,
-      }).catch(() => {});
-    } else if (saved.systemToasts !== toasts.systemPref) {
-      toasts.setSystemPref(saved.systemToasts);
-    }
+  if (saved && saved.systemToasts !== null && saved.systemToasts !== toasts.systemPref) {
+    toasts.setSystemPref(saved.systemToasts);
   }
 
   $effect.root(() => {
@@ -126,9 +119,10 @@ async function syncShellPrefs(): Promise<void> {
     });
     $effect(() => {
       const systemToasts = toasts.systemPref;
-      const resolved = theme.resolved;
+      // Persist the saved user choice, not a temporary `?theme=` query override.
+      const choice = theme.choice;
       void invoke('shell_prefs_set', {
-        patch: { systemToasts, theme: resolved } satisfies ShellPrefsPatch,
+        patch: { systemToasts, theme: choice } satisfies ShellPrefsPatch,
       }).catch(() => {});
     });
   });
