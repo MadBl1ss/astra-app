@@ -6,7 +6,15 @@
   // drawn as cheaply as possible: the still stars are painted once into a
   // layer of their own, and only the breathing ones are redrawn, a dozen
   // times a second, and only while the window is looked at.
-  let { active }: { /** False while nobody looks at the window: the sky stands still. */ active: boolean } = $props();
+  let {
+    active,
+    suspended = false,
+  }: {
+    /** False while nobody looks at the window: the sky stands still. */
+    active: boolean;
+    /** True while hidden: drop the 2D canvas and offscreen star layer to free GPU memory. */
+    suspended?: boolean;
+  } = $props();
 
   interface Star {
     /** Place in the box, 0…1 on both axes: a resized window keeps its sky. */
@@ -185,6 +193,19 @@
   // changes; if the window is looked at, the breathing loop takes it from there.
   $effect(() => {
     void [box.w, box.h, look, calm];
+    if (suspended) {
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (layer) {
+        layer.width = 0;
+        layer.height = 0;
+        layer = null;
+      }
+      breathing = [];
+      return;
+    }
     if (prepare()) draw(performance.now());
     else if (canvas) canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
   });
@@ -193,7 +214,7 @@
   // show nothing more and only keep the GPU busy.
   $effect(() => {
     void [box.w, box.h, look];
-    if (!canvas || !active || calm || !look || look.light === 0 || breathing.length === 0) return;
+    if (!canvas || suspended || !active || calm || !look || look.light === 0 || breathing.length === 0) return;
     let drawn = 0;
     let frame = requestAnimationFrame(function tick(now) {
       if (now - drawn >= 83) {

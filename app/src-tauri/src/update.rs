@@ -96,6 +96,14 @@ pub struct Pending {
     slot: Mutex<Slot>,
 }
 
+impl Pending {
+    /// True while a download or installer launch is in progress; the tray
+    /// must not unload the main window in the middle of an update.
+    pub fn is_busy(&self) -> bool {
+        self.slot.lock().map(|s| s.busy).unwrap_or(false)
+    }
+}
+
 struct BusyGuard<'a, U = Update>(&'a Mutex<Slot<U>>);
 
 impl<U> Drop for BusyGuard<'_, U> {

@@ -12,6 +12,7 @@
     beam,
     rate,
     active,
+    suspended = false,
     still = false,
     initialPhase = 2.1,
   }: {
@@ -22,6 +23,8 @@
     rate: number | null;
     /** False while nobody looks at the window: the GPU loop stops. */
     active: boolean;
+    /** True while hidden: drop the WebGL2 context and zero the drawing buffer to free VRAM. */
+    suspended?: boolean;
     /** Render a preview frame without a running loop. */
     still?: boolean;
     initialPhase?: number;
@@ -168,7 +171,11 @@
 
   $effect(() => {
     void contextRev;
-    if (!canvas) return;
+    if (!canvas || suspended) {
+      compiled = null;
+      gl = null;
+      return;
+    }
     const el = canvas;
     gl = el.getContext('webgl2', {
       alpha: true,
@@ -196,6 +203,11 @@
       el.removeEventListener('webglcontextlost', onLost);
       el.removeEventListener('webglcontextrestored', onRestored);
       if (gl && compiled) gl.deleteProgram(compiled.program);
+      // Drop the WebGL2 context on unmount so VRAM is freed immediately;
+      // remounting creates a fresh <canvas> with a healthy context.
+      gl?.getExtension('WEBGL_lose_context')?.loseContext();
+      el.width = 0;
+      el.height = 0;
       compiled = null;
       gl = null;
     };
@@ -378,14 +390,14 @@
   }
 
   $effect(() => {
-    void [contextRev];
-    if (!canvas || !active || calm || still || (!compiled && visual === 'horizon')) return;
+    void [contextRev, box.w, box.h, compiled];
+    if (!canvas || suspended || !active || calm || still || (!compiled && visual === 'horizon')) return;
     // Keep draw's reactive reads out of this effect so traffic updates don't restart the loop.
     let drawn = 0;
     let frame = requestAnimationFrame(function tick(now) {
       // Return to the idle budget even if the pointer is parked over the disc.
       const moving = motionHeat > 0.04 || Math.abs(strength - glow) > 0.04;
-      if (now - drawn >= (moving ? 15 : 31)) {
+      if (drawn === 0 || now - drawn >= (moving ? 15 : 31)) {
         drawn = now;
         draw(now, false);
       }
@@ -399,20 +411,23 @@
   });
 
   $effect(() => {
-    if (canvas && active && (calm || still)) draw(performance.now(), true);
+    void [compiled, box.w, box.h, tone, beam, themeRev];
+    if (canvas && !suspended && active && (calm || still)) draw(performance.now(), true);
   });
 </script>
 
 <svelte:window onblur={release} />
-<canvas
-  bind:this={canvas}
-  aria-hidden="true"
-  onpointerenter={aim}
-  onpointermove={aim}
-  onpointerleave={release}
-  onpointercancel={release}
-></canvas>
-{#if !compiled && visual === 'horizon'}
+{#if !suspended}
+  <canvas
+    bind:this={canvas}
+    aria-hidden="true"
+    onpointerenter={aim}
+    onpointermove={aim}
+    onpointerleave={release}
+    onpointercancel={release}
+  ></canvas>
+{/if}
+{#if !suspended && !compiled && visual === 'horizon'}
   <!-- Static silhouette for webviews without WebGL2. -->
   <svg class="shadow" viewBox="0 0 600 450" aria-hidden="true">
     <defs>

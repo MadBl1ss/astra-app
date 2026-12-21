@@ -13,6 +13,7 @@ import {
   type Toast,
 } from './proto';
 import { RpcError, type LinkStatus, type Transport } from './transport';
+import { win } from './shell/window.svelte';
 import { app } from './version';
 
 /** Speed and connection count of one path of the scheme. */
@@ -58,11 +59,13 @@ class Daemon {
   #seen: Map<string, { up: number; down: number }> | null = null;
   #seenAt = 0;
   #toast: ((t: Toast) => void) | null = null;
+  #subscribeToasts = true;
   #diag = new Set<(step: DiagStep) => void>();
   #speed = new Set<(sample: SpeedSample) => void>();
 
-  attach(transport: Transport): void {
+  attach(transport: Transport, options?: { subscribeToasts?: boolean }): void {
     this.#transport = transport;
+    this.#subscribeToasts = options?.subscribeToasts ?? true;
     transport.on('state', (state) => {
       this.state = state;
     });
@@ -78,9 +81,18 @@ class Daemon {
 
     if (!new URLSearchParams(location.search).has('still')) {
       setInterval(() => {
-        this.now = Date.now();
+        // Avoid ticking reactive DOM state every second while hidden in the tray.
+        if (win.shown && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+          this.now = Date.now();
+        }
       }, 1000);
     }
+  }
+
+  /** Refreshes the uptime clock immediately when the window becomes visible. */
+  syncNow(): void {
+    if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('still')) return;
+    this.now = Date.now();
   }
 
   /** Who shows the daemon's toasts; one listener, set at start. */
@@ -109,11 +121,12 @@ class Daemon {
         return;
       }
       this.outdated = null;
-      // Subscribing to "state" delivers the current document right away,
-      // and to "toast" the toasts that waited for somebody to show them.
-      // This page is the only one that listens to toasts: the daemon gives
-      // a waiting one to the first listener only.
-      await transport.call('state.subscribe', { topics: ['state', 'journal', 'toast'] });
+      // Subscribing to "state" delivers the current document right away.
+      // In the real app Rust's background client owns the "toast" subscription
+      // so notifications work even when this window is unloaded.
+      await transport.call('state.subscribe', {
+        topics: this.#subscribeToasts ? ['state', 'journal', 'toast'] : ['state', 'journal'],
+      });
       if (this.#watchers > 0) await transport.call('state.subscribe', { topics: ['connections'] });
       if (this.#diag.size > 0) await transport.call('state.subscribe', { topics: ['diag'] });
       if (this.#speed.size > 0) await transport.call('state.subscribe', { topics: ['speed'] });
