@@ -19,12 +19,20 @@ import (
 // FetchTimeout bounds one subscription download.
 const FetchTimeout = 25 * time.Second
 
+// upgradeProbeTimeout bounds each opportunistic probe for an enriched Xray JSON
+// config after the primary agent already returned usable share links.
+const upgradeProbeTimeout = 5 * time.Second
+
 // Fetched is what one subscription download brought.
 type Fetched struct {
+	// Links holds share links returned by the panel. When RawBody is also set
+	// (an enriched Xray JSON upgraded over plain links), Links stays populated
+	// as the non-Xray fallback for machines without xray.exe.
 	Links []string
 	// RawBody carries a structured subscription config (Xray JSON, sing-box
 	// JSON, or Clash/Mihomo YAML) when the panel served a config instead of a
-	// plain share-link list.
+	// plain share-link list, or served an enriched Xray JSON (with fragment /
+	// finalmask) to a fallback User-Agent.
 	RawBody string
 	// FallbackRawBody carries an alternative non-Xray structured config
 	// (sing-box JSON or Clash YAML) received under another User-Agent when
@@ -164,6 +172,16 @@ func fetchOne(ctx context.Context, hc *http.Client, subURL, hwid string) (Fetche
 
 		if err == nil && !r.config && !r.page && !r.encryptedBody {
 			if hasUsableLink(r.links) {
+				if bestConfig != nil && bestConfig.format == FormatXrayJSON && xrayJSONImprovesLinks(bestConfig.rawBody, r.links) {
+					applyUpgradedXray(&out, *bestConfig, r)
+					return out, nil
+				}
+				if agentIdx == 0 {
+					if up := probeEnrichedXrayJSON(ctx, hc, addr, hwid, fetchAgents[1:], r); up != nil {
+						applyUpgradedXray(&out, *up, r)
+						return out, nil
+					}
+				}
 				out.Links, out.Title, out.Info = r.links, r.title, r.info
 				return out, nil
 			}
@@ -245,6 +263,43 @@ func fetchOne(ctx context.Context, hc *http.Client, subURL, hwid string) (Fetche
 			out.Links, out.Title, out.Info = r.links, r.title, r.info
 		}
 		return out, nil
+	}
+}
+
+// probeEnrichedXrayJSON checks whether any Xray-native User-Agent receives an
+// Xray JSON config that strictly improves on plain share links returned to
+// "sing-box" (e.g. adds TLS ClientHello fragmenting via dialerProxy without
+// dropping protocols or exploding balancer groups). Errors and timeouts are
+// ignored so an already-working share-link fetch never fails or stalls.
+func probeEnrichedXrayJSON(ctx context.Context, hc *http.Client, addr, hwid string, agents []string, base reply) *reply {
+	for _, agent := range agents {
+		if ctx.Err() != nil {
+			return nil
+		}
+		pctx, cancel := context.WithTimeout(ctx, upgradeProbeTimeout)
+		r, err := get(pctx, hc, addr, agent, hwid)
+		cancel()
+		if err != nil || !r.config || r.format != FormatXrayJSON || r.rawBody == "" {
+			continue
+		}
+		if xrayJSONImprovesLinks(r.rawBody, base.links) {
+			cp := r
+			return &cp
+		}
+	}
+	return nil
+}
+
+func applyUpgradedXray(out *Fetched, xr, links reply) {
+	out.RawBody = xr.rawBody
+	out.Links = links.links
+	out.Title = xr.title
+	if out.Title == "" {
+		out.Title = links.title
+	}
+	out.Info = xr.info
+	if out.Info == nil {
+		out.Info = links.info
 	}
 }
 

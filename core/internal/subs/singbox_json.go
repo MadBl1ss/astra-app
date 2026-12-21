@@ -87,9 +87,10 @@ func parseSingBoxJSON(text, prefix string, used map[string]int, useXray bool) ([
 		}
 
 		// When Xray is installed, upgrade sing-box REALITY VLESS/Trojan
-		// (except legacy h2) to Xray so panels enforcing minClientVer accept it.
+		// (except legacy h2) and Xray-style gRPC custom paths (leading "/" or "|")
+		// to Xray so panels enforcing minClientVer or Xray gRPC paths work.
 		if useXray && (typ == "vless" || typ == "trojan") {
-			if xob, ok := singBoxRealityToXray(typ, ob, host, port); ok {
+			if xob, ok := singBoxToXray(typ, ob, host, port); ok {
 				if validateXrayOutbound(xob, host, port) == nil {
 					good = append(good, parsedServer{
 						name:     name,
@@ -481,34 +482,55 @@ func firstPortFromRanges(ranges []string) int {
 	return 0
 }
 
-// singBoxRealityToXray converts a sing-box VLESS/Trojan REALITY outbound to an
-// Xray outbound (when its transport is supported by Xray 26) so panels with
-// minClientVer accept it.
-func singBoxRealityToXray(typ string, ob map[string]any, host string, port int) (map[string]any, bool) {
+// singBoxToXray converts a sing-box VLESS/Trojan outbound to an Xray outbound
+// when Xray handles it better or exclusively: REALITY (so panels with
+// minClientVer accept it, except legacy h2) or gRPC with an Xray custom path
+// (service_name starting with "/" or containing "|", which sing-box escapes).
+func singBoxToXray(typ string, ob map[string]any, host string, port int) (map[string]any, bool) {
 	tlsMap, _ := ob["tls"].(map[string]any)
-	if tlsMap == nil || !boolField(tlsMap, "enabled") {
-		return nil, false
-	}
+	hasTLS := tlsMap != nil && boolField(tlsMap, "enabled")
 	real, _ := tlsMap["reality"].(map[string]any)
-	if real == nil || !boolField(real, "enabled") {
+	isReality := hasTLS && real != nil && boolField(real, "enabled")
+
+	tr, _ := ob["transport"].(map[string]any)
+	isXrayGRPC := tr != nil &&
+		strings.EqualFold(strings.TrimSpace(stringField(tr, "type")), "grpc") &&
+		xray.NeedsGRPC(stringField(tr, "service_name"), "", "", "")
+
+	if !isReality && !isXrayGRPC {
 		return nil, false
 	}
 
 	q := url.Values{}
-	q.Set("security", "reality")
-	if sni := stringField(tlsMap, "server_name"); sni != "" {
-		q.Set("sni", sni)
+	switch {
+	case isReality:
+		q.Set("security", "reality")
+		q.Set("pbk", stringField(real, "public_key"))
+		if sid := stringField(real, "short_id"); sid != "" {
+			q.Set("sid", sid)
+		}
+	case hasTLS:
+		q.Set("security", "tls")
+		if alpn := stringSliceField(tlsMap, "alpn"); len(alpn) > 0 {
+			q.Set("alpn", strings.Join(alpn, ","))
+		}
+	case typ == "vless":
+		// Xray 26+ rejects VLESS without TLS, REALITY, or VLESS encryption.
+		return nil, false
+	default:
+		q.Set("security", "none")
 	}
-	if utls, _ := tlsMap["utls"].(map[string]any); utls != nil {
-		if fp := stringField(utls, "fingerprint"); fp != "" {
-			q.Set("fp", fp)
+	if hasTLS {
+		if sni := stringField(tlsMap, "server_name"); sni != "" {
+			q.Set("sni", sni)
+		}
+		if utls, _ := tlsMap["utls"].(map[string]any); utls != nil {
+			if fp := stringField(utls, "fingerprint"); fp != "" {
+				q.Set("fp", fp)
+			}
 		}
 	}
-	q.Set("pbk", stringField(real, "public_key"))
-	if sid := stringField(real, "short_id"); sid != "" {
-		q.Set("sid", sid)
-	}
-	if tr, _ := ob["transport"].(map[string]any); tr != nil {
+	if tr != nil {
 		tType := strings.ToLower(strings.TrimSpace(stringField(tr, "type")))
 		switch tType {
 		case "ws":

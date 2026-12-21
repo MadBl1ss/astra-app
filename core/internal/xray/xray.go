@@ -39,6 +39,24 @@ const BasePort = 17400
 // may run while the VPN's helper starts up, so the two never share a port.
 const ProbeBasePort = 27400
 
+// NeedsGRPC reports whether a gRPC transport uses Xray-specific options that
+// sing-box does not implement:
+//   - a serviceName starting with "/" or containing "|" (Xray's custom gRPC
+//     service/stream path syntax; sing-box URL-escapes "/" and always appends "/Tun");
+//   - multi mode ("multiMode": true, which uses /TunMulti instead of /Tun);
+//   - a custom HTTP/2 :authority header distinct from SNI.
+func NeedsGRPC(serviceName, mode, authority, sni string) bool {
+	sn := strings.TrimSpace(serviceName)
+	if strings.HasPrefix(sn, "/") || strings.Contains(sn, "|") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(mode), "multi") {
+		return true
+	}
+	auth := strings.TrimSpace(authority)
+	return auth != "" && !strings.EqualFold(auth, strings.TrimSpace(sni))
+}
+
 // Needs tells whether a vless/trojan link must go through Xray.
 func Needs(q url.Values) bool {
 	switch strings.ToLower(strings.TrimSpace(q.Get("type"))) {
@@ -48,6 +66,10 @@ func Needs(q url.Values) bool {
 		return false
 	case "xhttp", "splithttp", "kcp":
 		return true
+	case "grpc":
+		if NeedsGRPC(q.Get("serviceName"), q.Get("mode"), q.Get("authority"), q.Get("sni")) {
+			return true
+		}
 	case "", "tcp", "raw":
 		if strings.EqualFold(strings.TrimSpace(q.Get("headerType")), "http") {
 			return true // TCP HTTP header masquerading: Xray only

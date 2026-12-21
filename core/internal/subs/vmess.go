@@ -390,7 +390,8 @@ func buildVMessServer(spec vmessSpec, useXray bool) (parsedServer, error) {
 	if spec.alterID < 0 {
 		spec.alterID = 0
 	}
-	if useXray && xray.NeedsVMess(spec.network, spec.headerType, spec.tls) {
+	if useXray && (xray.NeedsVMess(spec.network, spec.headerType, spec.tls) ||
+		(strings.EqualFold(spec.network, "grpc") && xray.NeedsGRPC(spec.serviceName, spec.mode, spec.authority, orDefault(spec.sni, spec.host)))) {
 		xob, err := xray.VMessOutbound(xray.VMessParams{
 			Host:          spec.host,
 			Port:          spec.port,

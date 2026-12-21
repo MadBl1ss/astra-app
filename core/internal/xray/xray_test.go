@@ -20,8 +20,14 @@ func TestNeeds(t *testing.T) {
 		"security=reality&type=h2":              false,
 		"security=reality&type=http":            false,
 		"security=tls&type=ws":                  false,
-		"security=none&type=grpc":               false,
-		"encryption=mlkem768x25519plus.x":       true,
+		"security=none&type=grpc":                                  false,
+		"security=tls&type=grpc&serviceName=grpc":                  false,
+		"security=tls&type=grpc&serviceName=%2Fgrpc&mode=gun":      true,
+		"security=tls&type=grpc&serviceName=svc%7Cstream":          true,
+		"security=tls&type=grpc&serviceName=grpc&mode=multi":       true,
+		"security=tls&type=grpc&serviceName=grpc&sni=a&authority=b": true,
+		"security=tls&type=grpc&serviceName=grpc&sni=a&authority=a": false,
+		"encryption=mlkem768x25519plus.x":                          true,
 		"security=tls&type=tcp&encryption=":     false,
 	}
 	for q, want := range cases {

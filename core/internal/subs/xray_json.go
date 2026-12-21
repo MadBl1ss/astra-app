@@ -1,6 +1,7 @@
 package subs
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ var xraySupportedProtocols = map[string]bool{
 	"shadowsocks": true,
 	"socks":       true,
 	"wireguard":   true,
+	"hysteria":    true,
 }
 
 type xrayConfigDoc struct {
@@ -127,9 +129,13 @@ func parseXrayJSON(text, prefix string, used map[string]int, useXray bool) ([]Se
 				remarks = strings.TrimSpace(stringField(ob, "remarks"))
 			}
 			name := xrayDisplayName(remarks, stringField(ob, "tag"), len(candidates), host, port)
+			outProto := p
+			if outProto == "hysteria" {
+				outProto = "hysteria2"
+			}
 			good = append(good, parsedServer{
 				name:      name,
-				protocol:  p,
+				protocol:  outProto,
 				host:      host,
 				port:      port,
 				via:       proto.ViaXray,
@@ -236,6 +242,8 @@ func xrayHostPort(protocol string, ob map[string]any) (string, int, error) {
 			return "", 0, errors.New("некорректный порт WireGuard")
 		}
 		return h, p, nil
+	case "hysteria":
+		return strings.TrimSpace(stringField(settings, "address")), intField(settings, "port"), nil
 	default:
 		return "", 0, fmt.Errorf("протокол %s не поддерживается", protocol)
 	}
@@ -269,6 +277,14 @@ func cleanXrayOutbound(protocol string, ob map[string]any) {
 		}
 	}
 
+	if protocol == "hysteria" {
+		if _, hasPort := settings["port"]; hasPort {
+			if p := intField(settings, "port"); p > 0 {
+				settings["port"] = p
+			}
+		}
+		return
+	}
 	if protocol != "vless" {
 		return
 	}
@@ -466,6 +482,72 @@ func collectXrayDialerChain(root map[string]any, byTag map[string]map[string]any
 		return nil, walkErr
 	}
 	return extras, nil
+}
+
+// xrayJSONImprovesLinks reports whether an Xray JSON subscription served to a
+// fallback User-Agent (v2rayN/Happ) is a clean upgrade over plain share links
+// served to "sing-box": it must add Xray-only anti-DPI or relay settings
+// (dialerProxy chains such as fragment, or streamSettings.finalmask), keep at
+// least as many usable servers without dropping any protocol present in the
+// links, and not flatten multi-outbound balancer groups into duplicated entries.
+func xrayJSONImprovesLinks(xrBody string, links []string) bool {
+	linkSrvs, _ := ParseLinks(links, "", ReservedTags(), true)
+	if len(linkSrvs) == 0 {
+		return false
+	}
+	docs := extractXrayDocs(xrBody)
+	if len(docs) == 0 {
+		return false
+	}
+	xrSrvs, _ := parseXrayJSON(xrBody, "", ReservedTags(), true)
+	if len(xrSrvs) < len(linkSrvs) {
+		return false
+	}
+	// Reject balancer-style configs that duplicate servers across multi-outbound
+	// AUTO/failover documents (e.g. 90 clean links expanding into 366 proxies).
+	if len(xrSrvs) > len(docs) && len(xrSrvs) > len(linkSrvs) {
+		return false
+	}
+	linkProtos := map[string]int{}
+	for _, s := range linkSrvs {
+		linkProtos[s.Protocol]++
+	}
+	xrProtos := map[string]int{}
+	for _, s := range xrSrvs {
+		xrProtos[s.Protocol]++
+	}
+	for p, n := range linkProtos {
+		if xrProtos[p] < n {
+			return false
+		}
+	}
+	return countXrayDPI(xrSrvs) > countXrayDPI(linkSrvs)
+}
+
+func countXrayDPI(srvs []Server) int {
+	n := 0
+	for _, s := range srvs {
+		if len(s.XrayExtra) > 0 || xrayHasFinalmask(s.Xray) {
+			n++
+		}
+	}
+	return n
+}
+
+func xrayHasFinalmask(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var ob struct {
+		StreamSettings struct {
+			Finalmask json.RawMessage `json:"finalmask"`
+		} `json:"streamSettings"`
+	}
+	if json.Unmarshal(raw, &ob) != nil {
+		return false
+	}
+	fm := bytes.TrimSpace(ob.StreamSettings.Finalmask)
+	return len(fm) > 0 && string(fm) != "null" && string(fm) != "{}"
 }
 
 func stringField(m map[string]any, key string) string {

@@ -13,9 +13,9 @@ import (
 
 func TestFetchSendsDeviceHeadersAndReadsMeta(t *testing.T) {
 	links := "vless://id@a.example.com:443?security=tls#A\ntrojan://p@b.example.com:443#B\n"
-	var seen http.Header
+	var seen []http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen = r.Header.Clone()
+		seen = append(seen, r.Header.Clone())
 		w.Header().Set("profile-title", "base64:"+base64.StdEncoding.EncodeToString([]byte("Мой провайдер")))
 		w.Header().Set("subscription-userinfo", "upload=100; download=900; total=5000; expire=1767225600")
 		fmt.Fprint(w, base64.StdEncoding.EncodeToString([]byte(links)))
@@ -26,12 +26,19 @@ func TestFetchSendsDeviceHeadersAndReadsMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seen.Get("x-hwid") != "abcdef0123456789" || seen.Get("User-Agent") != "sing-box" ||
-		seen.Get("x-device-os") == "" || seen.Get("x-ver-os") == "" {
-		t.Errorf("заголовки запроса: %v", seen)
+	if len(seen) == 0 || seen[0].Get("User-Agent") != "sing-box" {
+		t.Fatalf("первый запрос: %v", seen)
+	}
+	for _, h := range seen {
+		if h.Get("x-hwid") != "abcdef0123456789" || h.Get("x-device-os") == "" || h.Get("x-ver-os") == "" {
+			t.Errorf("заголовки запроса: %v", h)
+		}
 	}
 	if len(got.Links) != 2 || !strings.HasPrefix(got.Links[1], "trojan://") {
 		t.Errorf("ссылки: %v", got.Links)
+	}
+	if got.RawBody != "" {
+		t.Errorf("RawBody должен быть пуст для обычных ссылок, а пришёл %d байт", len(got.RawBody))
 	}
 	if got.Title != "Мой провайдер" {
 		t.Errorf("название: %q", got.Title)
@@ -320,5 +327,152 @@ func TestFetchKeepsNonXrayFallbackConfigWhenXrayJSONAlsoServed(t *testing.T) {
 	}
 	if got.Title != "Panel SB" {
 		t.Errorf("Title from fallback config lost: %q", got.Title)
+	}
+}
+
+func TestFetchUpgradesLinksToEnrichedXrayJSON(t *testing.T) {
+	const uuid = "11111111-1111-4111-8111-111111111111"
+	const pbk = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+	// 1. Panel returns plain vless:// links to "sing-box" and Xray JSON with
+	//    dialerProxy="fragment" to v2rayN/Happ: must upgrade to RawBody while
+	//    preserving Links as non-Xray fallback and stopping once v2rayN succeeds.
+	fragLinks := "vless://" + uuid + "@at.example.com:443?type=grpc&serviceName=%2Fgrpc&mode=gun&security=tls&sni=at.example.com&alpn=h2#AT\n" +
+		"vless://" + uuid + "@pl.example.com:443?flow=xtls-rprx-vision&type=tcp&security=reality&sni=pl.example.com&pbk=" + pbk + "#PL\n"
+	fragJSON := `[
+		{"remarks":"AT","outbounds":[
+			{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"at.example.com","port":443,"users":[{"id":"` + uuid + `","encryption":"none"}]}]},"streamSettings":{"network":"grpc","security":"tls","tlsSettings":{"serverName":"at.example.com","alpn":["h2"]},"grpcSettings":{"serviceName":"/grpc"},"sockopt":{"dialerProxy":"fragment"}}},
+			{"tag":"fragment","protocol":"freedom","settings":{"fragment":{"packets":"tlshello","length":"50-100","interval":"10-20"}}}
+		]},
+		{"remarks":"PL","outbounds":[
+			{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"pl.example.com","port":443,"users":[{"id":"` + uuid + `","encryption":"none","flow":"xtls-rprx-vision"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"pl.example.com","publicKey":"` + pbk + `","fingerprint":"firefox"}}}
+		]}
+	]`
+	var fragAgents []string
+	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fragAgents = append(fragAgents, r.UserAgent())
+		if r.UserAgent() == "sing-box" {
+			w.Header().Set("profile-title", "FragPanel")
+			fmt.Fprint(w, base64.StdEncoding.EncodeToString([]byte(fragLinks)))
+			return
+		}
+		fmt.Fprint(w, fragJSON)
+	}))
+	defer fragSrv.Close()
+
+	got, err := Fetch(context.Background(), fragSrv.Client(), fragSrv.URL, "abcdef0123456789")
+	if err != nil {
+		t.Fatalf("fragment-enriched fetch: %v", err)
+	}
+	if f, _ := DetectBodyFormat(got.RawBody); f != FormatXrayJSON {
+		t.Errorf("expected upgraded FormatXrayJSON, got %q", f)
+	}
+	if len(got.Links) != 2 || got.Title != "FragPanel" {
+		t.Errorf("expected fallback links and preserved title, got links=%d title=%q", len(got.Links), got.Title)
+	}
+	if len(fragAgents) != 2 || fragAgents[0] != "sing-box" || fragAgents[1] != listAgent {
+		t.Errorf("expected early stop on v2rayN upgrade, got agents=%v", fragAgents)
+	}
+
+	// 2. Panel returns links (Hysteria2 + VLESS) to "sing-box" and Xray JSON
+	//    without any fragment/finalmask to v2rayN/Happ: must keep plain links
+	//    so Hysteria2 stays native in sing-box.
+	plainLinks := "hysteria2://secret@hy.example.com:8443/?sni=hy.example.com#HY\n" +
+		"vless://" + uuid + "@r.example.com:443?security=reality&sni=r.example.com&pbk=" + pbk + "#RL\n"
+	plainXrayJSON := `[
+		{"remarks":"HY","outbounds":[{"tag":"proxy","protocol":"hysteria","settings":{"address":"hy.example.com","port":8443,"version":2},"streamSettings":{"network":"hysteria","hysteriaSettings":{"version":2,"auth":"secret"},"security":"tls","tlsSettings":{"serverName":"hy.example.com","alpn":["h3"]}}}]},
+		{"remarks":"RL","outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"r.example.com","port":443,"users":[{"id":"` + uuid + `","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"r.example.com","publicKey":"` + pbk + `","fingerprint":"chrome"}}}]}
+	]`
+	noFragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() == "sing-box" {
+			fmt.Fprint(w, plainLinks)
+			return
+		}
+		fmt.Fprint(w, plainXrayJSON)
+	}))
+	defer noFragSrv.Close()
+
+	gotNoFrag, err := Fetch(context.Background(), noFragSrv.Client(), noFragSrv.URL, "abcdef0123456789")
+	if err != nil {
+		t.Fatalf("no-fragment fetch: %v", err)
+	}
+	if gotNoFrag.RawBody != "" || len(gotNoFrag.Links) != 2 {
+		t.Errorf("Xray JSON without DPI-bypass must not replace plain links: rawLen=%d links=%d", len(gotNoFrag.RawBody), len(gotNoFrag.Links))
+	}
+
+	// 3. Panel returns clean links to "sing-box", protocol-dropping JSON to v2rayN,
+	//    and balancer-bloated multi-proxy JSON to Happ: must keep plain links.
+	v2DropHy := `[
+		{"remarks":"RL","outbounds":[
+			{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"r.example.com","port":443,"users":[{"id":"` + uuid + `","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"r.example.com","publicKey":"` + pbk + `","fingerprint":"chrome"},"sockopt":{"dialerProxy":"fragment"}}},
+			{"tag":"fragment","protocol":"freedom","settings":{"fragment":{"packets":"tlshello","length":"50-100","interval":"10-20"}}}
+		]},
+		{"remarks":"RL2","outbounds":[
+			{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"r2.example.com","port":443,"users":[{"id":"` + uuid + `","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"r2.example.com","publicKey":"` + pbk + `","fingerprint":"chrome"}}}
+		]}
+	]`
+	happBalancerBloat := `[
+		{"remarks":"AUTO","outbounds":[
+			{"tag":"a1","protocol":"hysteria","settings":{"address":"hy.example.com","port":8443,"version":2},"streamSettings":{"network":"hysteria","hysteriaSettings":{"version":2,"auth":"secret"},"security":"tls","tlsSettings":{"serverName":"hy.example.com"},"finalmask":{"udp":[{"type":"salamander"}]}}},
+			{"tag":"a2","protocol":"vless","settings":{"vnext":[{"address":"r.example.com","port":443,"users":[{"id":"` + uuid + `","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"r.example.com","publicKey":"` + pbk + `","fingerprint":"chrome"}}},
+			{"tag":"a3","protocol":"vless","settings":{"vnext":[{"address":"r.example.com","port":443,"users":[{"id":"` + uuid + `","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"r.example.com","publicKey":"` + pbk + `","fingerprint":"chrome"}}}
+		]}
+	]`
+	bloatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.UserAgent() == "sing-box":
+			fmt.Fprint(w, plainLinks)
+		case r.UserAgent() == listAgent:
+			fmt.Fprint(w, v2DropHy)
+		default:
+			fmt.Fprint(w, happBalancerBloat)
+		}
+	}))
+	defer bloatSrv.Close()
+
+	gotBloat, err := Fetch(context.Background(), bloatSrv.Client(), bloatSrv.URL, "abcdef0123456789")
+	if err != nil {
+		t.Fatalf("balancer-bloat fetch: %v", err)
+	}
+	if gotBloat.RawBody != "" || len(gotBloat.Links) != 2 {
+		t.Errorf("protocol-dropping or balancer-bloated JSON must not replace links: rawLen=%d links=%d", len(gotBloat.RawBody), len(gotBloat.Links))
+	}
+
+	// 4. Panel returns links to "sing-box", 403 to v2rayN, and finalmask Xray JSON
+	//    to Happ: must upgrade via Happ.
+	happFMJSON := `[{"remarks":"AT","outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"at.example.com","port":443,"users":[{"id":"` + uuid + `","encryption":"none"}]}]},"streamSettings":{"network":"grpc","security":"tls","tlsSettings":{"serverName":"at.example.com"},"grpcSettings":{"serviceName":"/grpc"},"finalmask":{"tcp":[{"type":"fragment"}]}}}]}]`
+	happOnlySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.UserAgent() == "sing-box":
+			fmt.Fprint(w, "vless://"+uuid+"@at.example.com:443?type=grpc&serviceName=%2Fgrpc&security=tls&sni=at.example.com#AT\n")
+		case r.UserAgent() == listAgent:
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			fmt.Fprint(w, happFMJSON)
+		}
+	}))
+	defer happOnlySrv.Close()
+
+	gotHapp, err := Fetch(context.Background(), happOnlySrv.Client(), happOnlySrv.URL, "abcdef0123456789")
+	if err != nil {
+		t.Fatalf("happ-only upgrade fetch: %v", err)
+	}
+	if f, _ := DetectBodyFormat(gotHapp.RawBody); f != FormatXrayJSON || len(gotHapp.Links) != 1 {
+		t.Errorf("expected Happ finalmask upgrade + fallback links, got format=%q links=%d", f, len(gotHapp.Links))
+	}
+
+	// 5. Fallback probe errors (429 / 500) must never fail a working sing-box link fetch.
+	rateLimitSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() == "sing-box" {
+			fmt.Fprint(w, plainLinks)
+			return
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer rateLimitSrv.Close()
+
+	gotRL, err := Fetch(context.Background(), rateLimitSrv.Client(), rateLimitSrv.URL, "abcdef0123456789")
+	if err != nil || gotRL.RawBody != "" || len(gotRL.Links) != 2 {
+		t.Errorf("rate-limited fallback probe broke link fetch: got=%+v err=%v", gotRL, err)
 	}
 }
