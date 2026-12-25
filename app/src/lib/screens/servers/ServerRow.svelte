@@ -404,6 +404,7 @@
     justify-content: flex-end;
     gap: 3px;
     width: 96px;
+    height: 22px;
     color: var(--muted);
     font-size: var(--fs-cap);
     font-variant-numeric: tabular-nums;

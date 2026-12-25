@@ -257,6 +257,7 @@
   .act {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 5px;
     height: 24px;
     padding: 0 10px 0 8px;
@@ -274,6 +275,15 @@
       color var(--fast),
       box-shadow var(--fast),
       transform var(--fast);
+  }
+
+  /* Keep pill widths stable when labels switch to "Стоп" so the facts row never wraps. */
+  .act.ping {
+    min-width: 66px;
+  }
+
+  .act.speed {
+    min-width: 92px;
   }
 
   .act :global(svg) {

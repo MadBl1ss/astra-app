@@ -108,22 +108,28 @@
           {/if}
         </p>
         <p class="sub">
-          <span class="num">{t.inlineCount(doneCount, totalCount)}</span>
+          <span
+            class="num count"
+            title={round.cappedFrom && round.cappedFrom > totalCount ? t.inlineCapped(totalCount, round.cappedFrom) : undefined}
+          >
+            {t.inlineCount(doneCount, totalCount)}
+          </span>
           {#if round.cappedFrom && round.cappedFrom > totalCount}
-            <span class="sep" aria-hidden="true">·</span>
-            <span>{t.inlineCapped(totalCount, round.cappedFrom)}</span>
+            <span class="capped"><span class="sep" aria-hidden="true">·</span>{t.inlineCapped(totalCount, round.cappedFrom)}</span>
           {/if}
-          {#if phase === 'ping'}
-            <span class="sep" aria-hidden="true">·</span>
-            <span class="pings" aria-hidden="true">
-              {#each { length: 3 } as _, i (i)}
-                <i class:got={pings[i] !== undefined && pings[i] !== null} class:miss={pings[i] === null}></i>
-              {/each}
-            </span>
-          {:else if phase === 'download' && sample}
-            <span class="sep" aria-hidden="true">·</span>
-            <span class="num">{t.progress(bytes(sample.bytes), (sample.elapsed / 1000).toFixed(1).replace('.', ','))}</span>
-          {/if}
+          <span class="detail">
+            {#if phase === 'ping'}
+              <span class="sep" aria-hidden="true">·</span>
+              <span class="pings" aria-hidden="true">
+                {#each { length: 3 } as _, i (i)}
+                  <i class:got={pings[i] !== undefined && pings[i] !== null} class:miss={pings[i] === null}></i>
+                {/each}
+              </span>
+            {:else if phase === 'download' && sample}
+              <span class="sep" aria-hidden="true">·</span>
+              <span class="num">{t.progress(bytes(sample.bytes), (sample.elapsed / 1000).toFixed(1).replace('.', ','))}</span>
+            {/if}
+          </span>
           <span class="via">{round.own ? s.testOwn : s.testThroughVpn}</span>
         </p>
       </div>
@@ -197,9 +203,12 @@
 </div>
 
 <style>
+  /* Strict fixed height prevents any vertical layout shift in the server list
+     below as servers cycle through ping, download, between-server, and done. */
   .bar {
     position: relative;
     flex: none;
+    height: 60px;
     overflow: hidden;
     margin: var(--s2) 0 var(--s1);
     border: 1px solid color-mix(in srgb, var(--globe-ok-a) 30%, var(--line));
@@ -224,7 +233,9 @@
     display: flex;
     align-items: center;
     gap: var(--s3);
-    padding: 8px 10px 10px 12px;
+    height: 56px;
+    padding: 0 10px 0 12px;
+    overflow: hidden;
   }
 
   .emblem {
@@ -281,7 +292,9 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    height: 20px;
     min-width: 0;
+    overflow: hidden;
     font-weight: 500;
   }
 
@@ -312,11 +325,36 @@
 
   .sub {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     gap: 6px;
+    height: 18px;
+    min-width: 0;
+    overflow: hidden;
     color: var(--muted);
     font-size: var(--fs-cap);
+    white-space: nowrap;
+  }
+
+  .count,
+  .detail,
+  .via {
+    flex: none;
+  }
+
+  .detail {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .capped {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .num {
@@ -366,11 +404,15 @@
 
   .readout {
     display: inline-flex;
+    flex: none;
     align-items: baseline;
     justify-content: flex-end;
     gap: 4px;
-    min-width: 86px;
+    width: 108px;
+    height: 22px;
+    line-height: 22px;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .val {
@@ -392,9 +434,22 @@
   }
 
   .spark {
+    flex: none;
     width: 112px;
     height: 24px;
     overflow: visible;
+  }
+
+  @media (max-width: 1040px) {
+    .capped {
+      display: none;
+    }
+  }
+
+  @media (max-width: 880px) {
+    .spark {
+      display: none;
+    }
   }
 
   .area {

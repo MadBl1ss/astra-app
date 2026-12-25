@@ -187,7 +187,8 @@
     align-items: center;
     gap: 10px;
     width: 100%;
-    padding: 10px 12px 10px 10px;
+    height: 64px;
+    padding: 0 12px 0 10px;
     border: 1px solid var(--line);
     border-radius: var(--r-card);
     background: var(--surface);
@@ -284,6 +285,7 @@
     display: flex;
     align-items: center;
     gap: 5px;
+    height: 19px;
     min-width: 0;
     font-weight: 600;
   }
@@ -303,16 +305,21 @@
 
   .facts {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: 2px 5px;
+    gap: 5px;
+    height: 18px;
+    min-width: 0;
+    overflow: hidden;
     color: var(--muted);
     font-size: var(--fs-cap);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .steady {
     display: inline-flex;
+    flex: none;
     align-items: center;
     gap: 2px;
     color: var(--vpn);

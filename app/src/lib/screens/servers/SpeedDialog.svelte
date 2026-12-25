@@ -552,12 +552,14 @@
 
   .now {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     justify-content: center;
     gap: 6px;
     min-width: 0;
     max-width: 100%;
+    height: 22px;
+    overflow: hidden;
     font-size: var(--fs-body);
     text-align: center;
   }

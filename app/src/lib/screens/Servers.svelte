@@ -816,6 +816,13 @@
     color: var(--muted);
   }
 
+  /* Fixed minimum width prevents the top toolbar from shifting when "Скорость"
+     becomes "3/30" during an active speed test. */
+  .speedbtn :global(.btn) {
+    justify-content: center;
+    min-width: 102px;
+  }
+
   /* A speed test under way with its window closed: the button breathes. */
   .speedbtn.running :global(.btn) {
     border-color: color-mix(in srgb, var(--vpn) 55%, var(--line));
