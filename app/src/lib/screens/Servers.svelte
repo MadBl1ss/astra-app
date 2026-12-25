@@ -15,16 +15,37 @@
   import { importFlow } from '../deeplink.svelte';
   import { ru } from '../i18n/ru';
   import { prefs, TAG_TONES } from '../prefs.svelte';
-  import type { Server, State, Sub } from '../proto';
+  import type { Server, SpeedRun, SpeedSample, State, Sub } from '../proto';
   import { bestOf, fastIds } from '../rating';
-  import { freshIn, progressOf, type Round } from '../rounds';
-  import { favoritesOf, groupServers, listedIds, moved, pingOf, subFacts, type Group } from '../servers';
+  import {
+    freshIn,
+    progressOf,
+    speedCheckOf,
+    speedProgressOf,
+    syncSpeedRound,
+    type Round,
+    type SpeedRound,
+  } from '../rounds';
+  import {
+    favoritesOf,
+    groupServers,
+    listedIds,
+    measuringSubOf,
+    moved,
+    pingOf,
+    subFacts,
+    subOrderIds,
+    subPool,
+    testingSubOf,
+    type Group,
+  } from '../servers';
   import { daemon } from '../store.svelte';
   import { displayName } from '../view';
   import AddDialog from './servers/AddDialog.svelte';
   import BestStrip from './servers/BestStrip.svelte';
-  import GroupHeader from './servers/GroupHeader.svelte';
+  import GroupHeader, { type GroupAction } from './servers/GroupHeader.svelte';
   import ServerRow from './servers/ServerRow.svelte';
+  import SpeedBar from './servers/SpeedBar.svelte';
   import SpeedDialog, { type Preset } from './servers/SpeedDialog.svelte';
 
   let { state: s }: { state: State } = $props();
@@ -129,13 +150,15 @@
   }
 
   function menuOf(sub: Sub): MenuItem[] {
+    const hasServers = s.servers.some((x) => x.sub === sub.id);
     return [
       { label: t.subUpdate, icon: 'refresh', disabled: busy !== null, onselect: () => daemon.rpc('subs.update', { id: sub.id }) },
+      { label: t.subTest, icon: 'pulse', disabled: !canTest || !hasServers, onselect: () => testSub(sub.id) },
       {
         label: t.subMeasure,
         icon: 'gauge',
-        disabled: !canMeasure || !s.servers.some((x) => x.sub === sub.id),
-        onselect: () => (dialog = { kind: 'speed', preset: 'sub', picked: [], sub: sub.id, autostart: false }),
+        disabled: !canMeasure || !hasServers,
+        onselect: () => measureSub(sub.id),
       },
       { label: t.subRename, icon: 'edit', onselect: () => (dialog = { kind: 'rename', sub, name: sub.name, error: null }) },
       { label: t.subRemove, icon: 'trash', danger: true, onselect: () => (dialog = { kind: 'removeSub', sub }) },
@@ -149,6 +172,8 @@
   // brings an engine of its own. Only a VPN on its way up or down waits.
   const phaseLets = $derived(s.vpn.phase === 'on' || s.vpn.phase === 'off' || s.vpn.phase === 'failed');
   const canTest = $derived(phaseLets && s.servers.length > 0 && busy === null);
+  const testingSub = $derived(testingSubOf(s));
+  const measuringSub = $derived(measuringSubOf(s));
   const testNote = $derived(
     s.test ? t.testStopNote : !phaseLets ? t.testWait : s.vpn.phase === 'on' ? t.testViaVpn(s.servers.length) : t.testWithoutVpn(s.servers.length),
   );
@@ -160,7 +185,67 @@
     void daemon.rpc('server.test', ids.length > 0 ? { ids } : {});
   }
 
+  function testSub(subId: string): void {
+    const ids = subOrderIds(s, favorites, subId);
+    if (ids.length === 0) return;
+    void daemon.rpc('server.test', { ids });
+  }
+
+  function startSpeed(ids: string[], cappedFrom: number | null = null): void {
+    if (ids.length === 0) return;
+    speedStopped = false;
+    pendingCappedFrom = cappedFrom;
+    speedRound = null;
+    lastSpeedRun = null;
+    void daemon.rpc('server.speedTest', { ids });
+  }
+
+  function measureSub(subId: string): void {
+    const pool = subPool(s, subId);
+    if (pool.ids.length === 0) return;
+    // When every server of the provider fits in one run, follow the list's
+    // top-to-bottom visual order so the inline row animations cascade down.
+    const ids = pool.total <= pool.ids.length ? subOrderIds(s, favorites, subId) : pool.ids;
+    startSpeed(ids, pool.total > pool.ids.length ? pool.total : null);
+  }
+
+  function pingActionOf(sub: Sub): GroupAction | null {
+    const count = s.servers.filter((x) => x.sub === sub.id).length;
+    if (count === 0) return null;
+    const running = testingSub === sub.id;
+    const disabled = !running && !canTest;
+    const title = running ? t.subPingStopTitle(sub.name) : !phaseLets ? t.testWait : busy !== null ? t.subBusyTitle : t.subPingTitle(sub.name, count);
+    return {
+      label: running ? t.subStop : t.subPing,
+      title,
+      disabled,
+      running,
+      onclick: running ? stopTest : () => testSub(sub.id),
+    };
+  }
+
+  function speedActionOf(sub: Sub): GroupAction | null {
+    if (!s.servers.some((x) => x.sub === sub.id)) return null;
+    const running = measuringSub === sub.id && s.speed !== null;
+    const disabled = !running && !canMeasure;
+    const title = running
+      ? t.subSpeedStopTitle(sub.name)
+      : !phaseLets
+        ? t.testWait
+        : busy !== null
+          ? t.subBusyTitle
+          : t.subSpeedTitle(sub.name);
+    return {
+      label: running ? t.subStop : t.subSpeed,
+      title,
+      disabled,
+      running,
+      onclick: running ? stopTest : () => measureSub(sub.id),
+    };
+  }
+
   function stopTest(): void {
+    if (s.speed) speedStopped = true;
     void daemon.rpc('server.testStop', undefined);
   }
 
@@ -175,6 +260,7 @@
     const ids = test ? s.servers.filter((x) => x.check !== null).map((x) => x.id) : [];
     untrack(() => {
       if (test) {
+        if (speedRound?.ended != null) speedRound = null;
         if (!round || round.started !== test.started || round.ended !== null) {
           round = { started: test.started, own: test.own, ids: new Set(ids), ended: null };
         }
@@ -188,6 +274,72 @@
     const timer = setTimeout(() => (round = null), LINGER_MS);
     return () => clearTimeout(timer);
   });
+
+  // ---- inline speed test as it goes ----
+
+  let speedRound = $state<SpeedRound | null>(null);
+  let lastSpeedRun = $state<SpeedRun | null>(null);
+  let speedStopped = $state(false);
+  let pendingCappedFrom = $state<number | null>(null);
+  let liveSample = $state<SpeedSample | null>(null);
+  let liveHistory = $state<number[]>([]);
+  let livePings = $state<(number | null)[]>([]);
+  let liveServerId = $state<string | null>(null);
+
+  $effect(() => {
+    const speed = s.speed;
+    untrack(() => {
+      if (speed) {
+        if (!speedRound || speedRound.started !== speed.started) {
+          speedStopped = false;
+        }
+        speedRound = syncSpeedRound(speed, speedRound, pendingCappedFrom);
+        lastSpeedRun = speed;
+        pendingCappedFrom = null;
+      } else if (speedRound && speedRound.ended === null) {
+        speedRound = { ...speedRound, current: null, phase: null, ended: Date.now(), stopped: speedStopped };
+        liveSample = null;
+        liveHistory = [];
+        livePings = [];
+        liveServerId = null;
+      }
+    });
+  });
+
+  $effect(() => {
+    if (!s.speed) return;
+    return daemon.watchSpeed((x) => {
+      if (x.id !== liveServerId) {
+        liveServerId = x.id;
+        livePings = [];
+        liveHistory = [];
+        liveSample = null;
+      }
+      if (x.phase === 'ping') {
+        livePings = [...livePings, x.ping];
+      } else {
+        liveSample = x;
+        liveHistory = [...liveHistory.slice(-90), x.mbps];
+      }
+    });
+  });
+
+  $effect(() => {
+    const cur = s.speed?.current ?? null;
+    untrack(() => {
+      if (cur !== liveServerId) {
+        liveServerId = cur;
+        livePings = [];
+        liveHistory = [];
+        liveSample = null;
+      }
+    });
+  });
+
+  function dismissSpeedBar(): void {
+    if (s.speed) return;
+    speedRound = null;
+  }
 
   /** The line under the header: the daemon's numbers live, the outcome after. */
   const overall = $derived.by(() => {
@@ -208,17 +360,26 @@
 
   // The cards on top: from two servers with a score worth trusting.
   const best = $derived(bestOf(s.servers, 3));
+  const bestIdsKey = $derived(best.map((x) => x.id).join(','));
+  const measuringBest = $derived(
+    s.speed !== null && best.length > 0 && s.speed.ids.length === best.length && s.speed.ids.join(',') === bestIdsKey,
+  );
   const crowned = $derived(best[0]?.id ?? null);
   const fast = $derived(fastIds(s.servers));
   const canMeasure = $derived(phaseLets && busy === null);
 
-  function measure(preset: Preset, picked: string[] = [], autostart = false): void {
-    dialog = { kind: 'speed', preset, picked, sub: null, autostart };
-  }
-
-  /** Opens the dialog of the test under way, or a new one on the server in use. */
-  function openSpeed(): void {
-    measure(s.speed ? 'picked' : 'current', s.speed?.ids ?? []);
+  /** Opens the full speed dialog: current live run, completed inline results, or setup. */
+  function openSpeed(showResults = false): void {
+    const initialRun = !s.speed && showResults ? lastSpeedRun : null;
+    dialog = {
+      kind: 'speed',
+      preset: s.speed ? 'picked' : 'current',
+      picked: s.speed?.ids ?? [],
+      sub: null,
+      autostart: false,
+      initialRun,
+      initialStopped: showResults ? (speedRound?.stopped ?? false) : false,
+    };
   }
 
   // ---- dialogs ----
@@ -228,7 +389,15 @@
     | { kind: 'rename'; sub: Sub; name: string; error: string | null }
     | { kind: 'removeSub'; sub: Sub }
     | { kind: 'removeServer'; server: Server }
-    | { kind: 'speed'; preset: Preset; picked: string[]; sub: string | null; autostart: boolean }
+    | {
+        kind: 'speed';
+        preset: Preset;
+        picked: string[];
+        sub: string | null;
+        autostart: boolean;
+        initialRun?: SpeedRun | null;
+        initialStopped?: boolean;
+      }
     | null;
   let dialog = $state<DialogState>(null);
   let working = $state(false);
@@ -318,7 +487,7 @@
           <span aria-describedby={describedby} class="speedbtn" class:running={s.speed !== null}>
             <!-- Under way, the count takes the word's place: the header has
                  no room for both, and the breathing border says the rest. -->
-            <Button icon="gauge" disabled={!s.speed && (!canMeasure || s.servers.length === 0)} onclick={openSpeed}>
+            <Button icon="gauge" disabled={!s.speed && (!canMeasure || s.servers.length === 0)} onclick={() => openSpeed(false)}>
               {#if s.speed}<span class="num">{s.speed.results.length}/{s.speed.ids.length}</span>{:else}{ru.speed.open}{/if}
             </Button>
           </span>
@@ -366,6 +535,22 @@
     </p>
   {/if}
 
+  {#if speedRound}
+    <SpeedBar
+      run={s.speed}
+      round={speedRound}
+      servers={s.servers}
+      selected={s.server.selected}
+      sample={liveSample}
+      history={liveHistory}
+      pings={livePings}
+      onstop={stopTest}
+      onopen={() => openSpeed(true)}
+      onselect={(id) => daemon.selectServer(id)}
+      ondismiss={dismissSpeedBar}
+    />
+  {/if}
+
   {#if importFlow.hint && !dialog}
     {@const hint = importFlow.hint}
     <div class="clip-hint" role="region" aria-label={hint.kind === 'server' ? t.clipboardServer : t.clipboardSub}>
@@ -395,8 +580,13 @@
           selected={s.server.selected}
           folded={folded['best'] ?? false}
           measureDisabled={!canMeasure}
+          measuringId={s.speed?.current ?? null}
+          measuringPhase={s.speed?.phase ?? null}
+          liveSpeed={liveSample?.mbps ?? null}
+          {measuringBest}
           onselect={(id) => daemon.selectServer(id)}
-          onmeasure={() => measure('best')}
+          onmeasure={() => startSpeed(best.map((x) => x.id))}
+          onstopMeasure={stopTest}
           onfold={() => (folded['best'] = !(folded['best'] ?? false))}
         />
       {/if}
@@ -410,6 +600,9 @@
             error={group.sub?.error ?? null}
             note={group.kind === 'favorites' && !isFolded && favorites.length > 1 ? t.favoritesNote : null}
             progress={progressOf(group.servers, round)}
+            speedProgress={speedProgressOf(group.servers, speedRound)}
+            pingAction={group.sub ? pingActionOf(group.sub) : null}
+            speedAction={group.sub ? speedActionOf(group.sub) : null}
             folded={isFolded}
             list={listId}
             menu={group.sub ? menuOf(group.sub) : []}
@@ -429,6 +622,7 @@
           {:else if !isFolded && group.servers.length > 0}
             <ul id={listId} class="rows">
               {#each group.servers as server, i (server.id)}
+                {@const isSpeedCurrent = s.speed?.current === server.id}
                 <ServerRow
                   {server}
                   selected={server.id === s.server.selected}
@@ -440,10 +634,15 @@
                   dragging={group.kind === 'favorites' && drag?.id === server.id}
                   best={server.id === crowned}
                   fast={fast.has(server.id)}
-                  measuring={s.speed?.current === server.id ? s.speed.phase : null}
+                  measuring={isSpeedCurrent ? s.speed!.phase : null}
+                  speedCheck={speedCheckOf(server.id, speedRound)}
+                  liveSpeed={isSpeedCurrent && liveSample?.id === server.id ? liveSample.mbps : null}
+                  livePings={isSpeedCurrent ? livePings : []}
+                  speedResult={speedRound?.results.get(server.id) ?? null}
                   tag={group.kind === 'favorites' ? (tags?.get(server.sub) ?? null) : null}
                   now={minute}
-                  onmeasure={canMeasure ? () => measure('picked', [server.id], true) : undefined}
+                  onmeasure={canMeasure ? () => startSpeed([server.id]) : undefined}
+                  onstopMeasure={isSpeedCurrent ? stopTest : undefined}
                   onselect={() => daemon.selectServer(server.id)}
                   onstar={() => daemon.rpc('server.favorite', { id: server.id, favorite: !server.favorite })}
                   onremove={server.sub === '' ? () => (dialog = { kind: 'removeServer', server }) : undefined}
@@ -470,7 +669,16 @@
     onadded={added}
   />
 {:else if dialog?.kind === 'speed'}
-  <SpeedDialog state={s} preset={dialog.preset} picked={dialog.picked} sub={dialog.sub} autostart={dialog.autostart} onclose={() => (dialog = null)} />
+  <SpeedDialog
+    state={s}
+    preset={dialog.preset}
+    picked={dialog.picked}
+    sub={dialog.sub}
+    initialRun={dialog.initialRun ?? null}
+    initialStopped={dialog.initialStopped ?? false}
+    autostart={dialog.autostart}
+    onclose={() => (dialog = null)}
+  />
 {:else if dialog?.kind === 'rename'}
   <Dialog title={ru.renameDialog.title} onclose={() => (dialog = null)}>
     <Field label={ru.renameDialog.name} bind:value={dialog.name} error={dialog.error} disabled={working} onenter={rename} />
@@ -606,6 +814,13 @@
 
   .count {
     color: var(--muted);
+  }
+
+  /* Fixed minimum width prevents the top toolbar from shifting when "Скорость"
+     becomes "3/30" during an active speed test. */
+  .speedbtn :global(.btn) {
+    justify-content: center;
+    min-width: 102px;
   }
 
   /* A speed test under way with its window closed: the button breathes. */

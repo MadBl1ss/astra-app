@@ -4,7 +4,7 @@
   import Icon from '../../components/Icon.svelte';
   import ScoreRing from '../../components/ScoreRing.svelte';
   import { ru } from '../../i18n/ru';
-  import type { Server } from '../../proto';
+  import type { Server, SpeedPhase } from '../../proto';
   import { isReliable, mbpsText, tierOf } from '../../rating';
   import { displayName, flagOf } from '../../view';
 
@@ -16,16 +16,26 @@
     selected,
     folded,
     measureDisabled = false,
+    measuringId = null,
+    measuringPhase = null,
+    liveSpeed = null,
+    measuringBest = false,
     onselect,
     onmeasure,
+    onstopMeasure,
     onfold,
   }: {
     servers: Server[];
     selected: string | null;
     folded: boolean;
     measureDisabled?: boolean;
+    measuringId?: string | null;
+    measuringPhase?: SpeedPhase | null;
+    liveSpeed?: number | null;
+    measuringBest?: boolean;
     onselect: (id: string) => void;
     onmeasure: () => void;
+    onstopMeasure?: () => void;
     onfold: () => void;
   } = $props();
 
@@ -41,7 +51,11 @@
       <span class="note">{t.bestNote}</span>
     </button>
     {#if !folded}
-      <Button variant="ghost" icon="gauge" disabled={measureDisabled} onclick={onmeasure}>{t.bestMeasure}</Button>
+      {#if measuringBest && onstopMeasure}
+        <Button icon="halt" onclick={onstopMeasure}>{t.bestMeasureStop}</Button>
+      {:else}
+        <Button variant="ghost" icon="gauge" disabled={measureDisabled} onclick={onmeasure}>{t.bestMeasure}</Button>
+      {/if}
     {/if}
   </div>
   {#if !folded}
@@ -49,8 +63,10 @@
       {#each servers as server, i (server.id)}
         {@const st = server.stats!}
         {@const mine = server.id === selected}
+        {@const live = server.id === measuringId}
         <li animate:flip={{ duration: 400 }} style:--i={i}>
-          <button type="button" class="card" class:mine aria-current={mine ? 'true' : undefined} onclick={() => onselect(server.id)}>
+          <button type="button" class="card" class:mine class:live aria-current={mine ? 'true' : undefined} onclick={() => onselect(server.id)}>
+            {#if live}<span class="sheen" aria-hidden="true"></span>{/if}
             <span class="rank" class:first={i === 0} aria-label={t.rank(i + 1)}>
               {#if i === 0}<Icon name="crown" size={13} />{:else}{i + 1}{/if}
             </span>
@@ -63,8 +79,20 @@
               </span>
               <span class="facts">
                 <span>{ru.units.ms(st.avg)}</span>
-                {#if st.speed !== null}<span class="dot">·</span><span>{mbpsText(st.speed)} {ru.speed.unit}</span>{/if}
-                {#if isReliable(st)}<span class="steady" title={t.stableTitle}><Icon name="steady" size={12} />{t.stable}</span>{/if}
+                {#if live}
+                  <span class="dot">·</span>
+                  <span class="live-speed">
+                    <Icon name="gauge" size={12} />
+                    {#if measuringPhase === 'download' && liveSpeed !== null}
+                      {mbpsText(liveSpeed)} {ru.speed.unit}
+                    {:else}
+                      {ru.speed.pingDots}…
+                    {/if}
+                  </span>
+                {:else if st.speed !== null}
+                  <span class="dot">·</span><span>{mbpsText(st.speed)} {ru.speed.unit}</span>
+                {/if}
+                {#if isReliable(st) && !live}<span class="steady" title={t.stableTitle}><Icon name="steady" size={12} />{t.stable}</span>{/if}
               </span>
             </span>
           </button>
@@ -159,7 +187,8 @@
     align-items: center;
     gap: 10px;
     width: 100%;
-    padding: 10px 12px 10px 10px;
+    height: 64px;
+    padding: 0 12px 0 10px;
     border: 1px solid var(--line);
     border-radius: var(--r-card);
     background: var(--surface);
@@ -177,6 +206,49 @@
 
   .card.mine {
     border-color: color-mix(in srgb, var(--text) 45%, var(--line));
+  }
+
+  .card.live {
+    border-color: color-mix(in srgb, var(--globe-ok-a) 55%, var(--line));
+  }
+
+  /* Keep the sweep clipped to the card radius without clipping the rank badge above it. */
+  .sheen {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .sheen::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--globe-ok-a) 14%, transparent), transparent) no-repeat;
+    background-size: 42% 100%;
+    animation: card-sweep 1.2s ease-in-out infinite;
+  }
+
+  @keyframes card-sweep {
+    from {
+      background-position: -60% 0;
+    }
+    to {
+      background-position: 160% 0;
+    }
+  }
+
+  .live-speed {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .live-speed :global(svg) {
+    color: var(--globe-ok-a);
   }
 
   .rank {
@@ -213,6 +285,7 @@
     display: flex;
     align-items: center;
     gap: 5px;
+    height: 19px;
     min-width: 0;
     font-weight: 600;
   }
@@ -232,16 +305,21 @@
 
   .facts {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: 2px 5px;
+    gap: 5px;
+    height: 18px;
+    min-width: 0;
+    overflow: hidden;
     color: var(--muted);
     font-size: var(--fs-cap);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .steady {
     display: inline-flex;
+    flex: none;
     align-items: center;
     gap: 2px;
     color: var(--vpn);

@@ -2,8 +2,8 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Server } from './proto';
-import { progressOf, type Round } from './rounds.ts';
+import type { Server, SpeedRun } from './proto';
+import { progressOf, speedCheckOf, speedProgressOf, syncSpeedRound, type Round } from './rounds.ts';
 
 const T0 = '2026-11-21T10:00:00Z';
 const before = '2026-11-21T09:30:00Z';
@@ -79,6 +79,55 @@ test('after the round, a fresh result tells a tested server from a skipped one',
     done: 2,
     alive: 1,
     running: 0,
+    phase: 'finished',
+    ended: true,
+  });
+});
+
+test('inline speed round tracks per-server state and group progress', () => {
+  const run: SpeedRun = {
+    started: T0,
+    stage: 'testing',
+    own: false,
+    ids: ['a', 'b', 'c'],
+    current: 'b',
+    phase: 'download',
+    results: [{ id: 'a', ping: 50, jitter: 3, mbps: 120.5, bytes: 20_000_000, error: null }],
+    maxBytes: 25_000_000,
+    maxSeconds: 8,
+  };
+  const sr = syncSpeedRound(run, null, 40);
+  assert.equal(sr.cappedFrom, 40);
+  assert.equal(speedCheckOf('a', sr), 'done');
+  assert.equal(speedCheckOf('b', sr), 'running');
+  assert.equal(speedCheckOf('c', sr), 'queued');
+  assert.equal(speedCheckOf('x', sr), null);
+
+  const list = [server('a'), server('b'), server('c'), server('x')];
+  assert.deepEqual(speedProgressOf(list, sr), {
+    total: 3,
+    done: 1,
+    bestMbps: 120.5,
+    phase: 'active',
+    ended: false,
+  });
+
+  // Waiting group that has not started yet.
+  assert.deepEqual(speedProgressOf([server('c')], sr), {
+    total: 1,
+    done: 0,
+    bestMbps: null,
+    phase: 'waiting',
+    ended: false,
+  });
+
+  // Stopped round drops untouched groups and marks partially completed ones finished.
+  const ended = { ...sr, current: null, phase: null, ended: Date.now(), stopped: true };
+  assert.equal(speedProgressOf([server('c')], ended), null);
+  assert.deepEqual(speedProgressOf(list, ended), {
+    total: 3,
+    done: 1,
+    bestMbps: 120.5,
     phase: 'finished',
     ended: true,
   });

@@ -6,8 +6,9 @@
   import ScoreRing from '../../components/ScoreRing.svelte';
   import { ago } from '../../format';
   import { ru } from '../../i18n/ru';
-  import type { Check, Server, SpeedPhase } from '../../proto';
-  import { isReliable, mbpsText, tierOf } from '../../rating';
+  import type { Check, Server, SpeedPhase, SpeedResult } from '../../proto';
+  import type { SpeedCheck } from '../../rounds';
+  import { dialAt, isReliable, mbpsText, tierOf } from '../../rating';
   import { protocolLabel, type PingView } from '../../servers';
   import { displayName, flagOf } from '../../view';
 
@@ -26,12 +27,17 @@
     best = false,
     fast = false,
     measuring = null,
+    speedCheck = null,
+    liveSpeed = null,
+    livePings = [],
+    speedResult = null,
     tag = null,
     now,
     onselect,
     onstar,
     onremove,
     onmeasure,
+    onstopMeasure,
     ongrip,
     onkeydown,
   }: {
@@ -52,6 +58,14 @@
     fast?: boolean;
     /** What a speed test is doing to this server right now. */
     measuring?: SpeedPhase | null;
+    /** Where the server sits in the inline speed round. */
+    speedCheck?: SpeedCheck | null;
+    /** Live throughput (Mbit/s) while this row is downloading. */
+    liveSpeed?: number | null;
+    /** Ping probe outcomes while this row is in the ping phase of a speed test. */
+    livePings?: readonly (number | null)[];
+    /** Result landed for this server in the current/just-finished speed round. */
+    speedResult?: SpeedResult | null;
     /** Whose server it is: the subscription's name, grey (tone null) or in
      *  one of the tag tints. In the favourites only, where it is not said by
      *  the group. */
@@ -61,8 +75,10 @@
     onselect: () => void;
     onstar: () => void;
     onremove?: () => void;
-    /** Measures this server's speed; absent while that cannot be done. */
+    /** Measures this server's speed inline; absent while that cannot be done. */
     onmeasure?: () => void;
+    /** Stops an inline speed measurement currently running on this row. */
+    onstopMeasure?: () => void;
     ongrip?: (event: PointerEvent) => void;
     onkeydown?: (event: KeyboardEvent) => void;
   } = $props();
@@ -88,6 +104,18 @@
       .filter(Boolean)
       .join('. '),
   );
+  const speedRunning = $derived(speedCheck === 'running' || measuring !== null);
+  const speedFresh = $derived(speedCheck === 'done' && speedResult !== null);
+  const speedFillPct = $derived(
+    speedRunning && measuring === 'download' && liveSpeed !== null ? Math.max(10, Math.round(dialAt(liveSpeed) * 100)) : 0,
+  );
+  const speedTitle = $derived.by(() => {
+    if (speedRunning) return t.measuring;
+    if (speedCheck === 'queued') return t.speedQueued;
+    if (speedFresh && speedResult!.mbps === null) return speedResult!.error ?? t.speedFailed;
+    if (stats?.speed != null) return r.speedTitle(mbpsText(stats.speed), ago(stats.speedAt, now));
+    return undefined;
+  });
 </script>
 
 <li
@@ -98,8 +126,14 @@
   class:running={check === 'running'}
   class:landed={fresh && (check === null || check === 'done')}
   class:miss={fresh && !server.alive}
+  class:speed-running={speedRunning}
+  class:speed-landed={speedFresh}
+  class:speed-miss={speedFresh && speedResult?.mbps === null}
   style:transform={shift ? `translateY(${shift}px)` : undefined}
 >
+  {#if speedFillPct > 0}
+    <span class="speed-fill" style:width="{speedFillPct}%" aria-hidden="true"></span>
+  {/if}
   {#if grip}
     <span class="grip" title={t.drag} aria-hidden="true" onpointerdown={ongrip}><Icon name="grip" size={14} /></span>
   {/if}
@@ -120,9 +154,34 @@
     {:else if steady}
       <span class="badge" title={r.stableTitle}><Icon name="steady" size={12} />{r.stable}</span>
     {/if}
-    <span class="speed" class:fast title={stats?.speed != null ? r.speedTitle(mbpsText(stats.speed), ago(stats.speedAt, now)) : undefined}>
-      {#if measuring}
-        <span class="needle" aria-hidden="true"><Icon name="gauge" size={14} /></span><span class="sr-only">{t.measuring}</span>
+    <span
+      class="speed"
+      class:fast={fast && !speedRunning && !(speedFresh && speedResult?.mbps === null)}
+      class:live={speedRunning && measuring === 'download'}
+      class:fresh={speedFresh && speedResult?.mbps !== null}
+      class:failed={speedFresh && speedResult?.mbps === null}
+      title={speedTitle}
+    >
+      {#if speedRunning}
+        {#if measuring === 'download' && liveSpeed !== null}
+          <span class="live-val">
+            <span class="num">{mbpsText(liveSpeed)}</span><span class="unit">{ru.speed.unit}</span>
+            <i class="live-bar" aria-hidden="true"></i>
+          </span>
+        {:else}
+          <span class="needle" aria-hidden="true"><Icon name="gauge" size={13} /></span>
+          <span class="sdots" aria-hidden="true">
+            {#each { length: 3 } as _, i (i)}
+              <i class:got={livePings[i] !== undefined && livePings[i] !== null} class:miss={livePings[i] === null}></i>
+            {/each}
+          </span>
+          <span class="sr-only">{t.measuring}</span>
+        {/if}
+      {:else if speedCheck === 'queued'}
+        <span class="slot speed-slot" aria-hidden="true"></span>
+        <span class="sr-only">{t.speedQueued}</span>
+      {:else if speedFresh && speedResult?.mbps === null}
+        <Icon name="alert" size={12} /><span>—</span>
       {:else if stats?.speed != null}
         {#if fast}<Icon name="bolt" size={12} />{/if}{mbpsText(stats.speed)}<span class="unit">{ru.speed.unit}</span>
       {/if}
@@ -146,8 +205,10 @@
       <span class="ping {ping.tone}" class:fresh title={ping.title}>{ping.text}</span>
     {/if}
   </button>
-  <span class="act" class:shown={measuring !== null}>
-    {#if onmeasure}
+  <span class="act" class:shown={speedRunning}>
+    {#if speedRunning && onstopMeasure}
+      <IconButton icon="halt" label={t.measureStop(name)} onclick={onstopMeasure} />
+    {:else if onmeasure}
       <IconButton icon="gauge" label={t.measure(name)} onclick={onmeasure} />
     {:else}
       <span class="gap"></span>
@@ -341,10 +402,12 @@
     flex: none;
     align-items: center;
     justify-content: flex-end;
-    gap: 2px;
-    width: 86px;
+    gap: 3px;
+    width: 96px;
+    height: 22px;
     color: var(--muted);
     font-size: var(--fs-cap);
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
 
@@ -352,16 +415,133 @@
     color: var(--vpn);
   }
 
+  .speed.live {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .speed.failed {
+    color: var(--bad);
+  }
+
+  .speed.fresh {
+    animation: land 0.36s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+
+  .live-val {
+    position: relative;
+    display: inline-flex;
+    align-items: baseline;
+    padding-bottom: 2px;
+  }
+
+  .live-bar {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: 1.5px;
+    border-radius: 1px;
+    background: linear-gradient(90deg, var(--globe-ok-a), var(--globe-ok-b));
+    animation: live-pulse 1.1s ease-in-out infinite;
+  }
+
+  @keyframes live-pulse {
+    50% {
+      opacity: 0.45;
+    }
+  }
+
   .unit {
     margin-left: 3px;
+    font-weight: 400;
     opacity: 0.75;
   }
 
-  /* The server a speed test is on: the dial's needle swings. */
+  /* The server a speed test is on: the dial's needle swings alongside the
+     three ping dots before the live download fill takes over. */
   .needle {
     display: inline-flex;
-    color: var(--text);
+    color: var(--globe-ok-a);
     animation: swing 0.9s ease-in-out infinite alternate;
+  }
+
+  .sdots {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: 2px;
+  }
+
+  .sdots i {
+    width: 5px;
+    height: 5px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    transition:
+      background 0.2s,
+      border-color 0.2s,
+      transform 0.2s;
+  }
+
+  .sdots i.got {
+    border-color: var(--vpn);
+    background: var(--vpn);
+    transform: scale(1.15);
+  }
+
+  .sdots i.miss {
+    border-color: var(--bad);
+  }
+
+  .speed-slot {
+    width: 28px;
+    opacity: 0.7;
+  }
+
+  /* Live translucent throughput fill gliding behind the row while it downloads. */
+  .speed-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 0;
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--globe-ok-a) 9%, transparent),
+      color-mix(in srgb, var(--globe-ok-b) 15%, transparent)
+    );
+    box-shadow: inset -2px 0 0 color-mix(in srgb, var(--globe-ok-b) 55%, transparent);
+    pointer-events: none;
+    transition: width 0.24s ease-out;
+  }
+
+  .row > :not(.speed-fill) {
+    position: relative;
+    z-index: 1;
+  }
+
+  .speed-running::after,
+  .speed-landed::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .speed-running::after {
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--globe-ok-a) 13%, transparent), transparent) no-repeat;
+    background-size: 38% 100%;
+    animation: sweep 1.2s ease-in-out infinite;
+  }
+
+  .speed-landed::after {
+    background: color-mix(in srgb, var(--vpn) 13%, transparent);
+    animation: flash 1s ease-out forwards;
+  }
+
+  .speed-landed.speed-miss::after {
+    background: color-mix(in srgb, var(--bad) 14%, transparent);
   }
 
   @keyframes swing {
