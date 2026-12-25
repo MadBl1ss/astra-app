@@ -135,6 +135,40 @@ const COMMON_WEB_HOSTS = new Set([
   'vimeo.com',
   'tiktok.com',
   'pinterest.com',
+  'rutracker.org',
+  'rutracker.net',
+  '4pda.to',
+  'dtf.ru',
+  'ixbt.com',
+  'lenta.ru',
+  'ria.ru',
+  'tass.ru',
+  'imgur.com',
+  'gyazo.com',
+  'prnt.sc',
+  'ibb.co',
+  'pastebin.com',
+  'bit.ly',
+  'tinyurl.com',
+  't.co',
+  'clck.ru',
+  'vk.cc',
+  'wetransfer.com',
+  'we.tl',
+  '1drv.ms',
+  'icloud.com',
+  'proton.me',
+  'steamdb.info',
+  'imdb.com',
+  'fandom.com',
+  'nexusmods.com',
+  'curseforge.com',
+  'modrinth.com',
+  'deepl.com',
+  'canva.com',
+  'linear.app',
+  'loom.com',
+  'discord.gg',
 ]);
 
 // Known public DoH endpoints that users copy for Settings -> DNS, not VPN subscriptions.
@@ -166,7 +200,136 @@ const DOH_HOSTS = new Set([
 
 const DOH_PATH = /\/(dns-query|resolve)\/?$/i;
 
-const NON_SUB_EXT = /\.(png|jpe?g|gif|webp|svg|ico|bmp|mp4|mp3|webm|mov|avi|mkv|pdf|zip|rar|7z|gz|tar|exe|msi|dmg|deb|rpm|css|m?js|html?|woff2?|ttf|otf)$/i;
+const NON_SUB_EXT =
+  /\.(png|jpe?g|gif|webp|svg|ico|bmp|mp4|mp3|webm|mov|avi|mkv|pdf|zip|rar|7z|gz|tar|exe|msi|dmg|deb|rpm|css|m?js|html?|shtml|xhtml|php|aspx?|jsp|cgi|xml|rss|atom|torrent|md|csv|docx?|xlsx?|pptx?|apk|ipa|iso|woff2?|ttf|otf)$/i;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Ordinary web sections that occasionally follow /sub/ or live on a sub.* host
+// (billing, docs, auth) and are never VPN subscription tokens.
+const NON_SUB_PAGE_WORDS = new Set([
+  'about',
+  'account',
+  'admin',
+  'app',
+  'apps',
+  'auth',
+  'billing',
+  'blog',
+  'callback',
+  'cancel',
+  'cart',
+  'checkout',
+  'contact',
+  'dashboard',
+  'docs',
+  'download',
+  'faq',
+  'forum',
+  'guide',
+  'help',
+  'home',
+  'index',
+  'install',
+  'login',
+  'logout',
+  'manage',
+  'news',
+  'oauth',
+  'order',
+  'panel',
+  'pay',
+  'payment',
+  'plans',
+  'pricing',
+  'privacy',
+  'profile',
+  'register',
+  'search',
+  'settings',
+  'shop',
+  'signin',
+  'signup',
+  'status',
+  'store',
+  'support',
+  'terms',
+  'wiki',
+]);
+
+const SUB_QUERY_KEYS = new Set([
+  'token',
+  'key',
+  'id',
+  'uid',
+  'uuid',
+  'sub',
+  's',
+  'code',
+  'hash',
+  'secret',
+  'flag',
+  'target',
+  'client',
+  'type',
+  'format',
+  'clash',
+  'singbox',
+  'sing-box',
+  'v2ray',
+  'mu',
+]);
+
+const STRONG_SUB_QUERY_KEYS = new Set([
+  'token',
+  'key',
+  'uuid',
+  'secret',
+  'hash',
+  'sub',
+  'flag',
+  'clash',
+  'singbox',
+  'sing-box',
+  'v2ray',
+  'mu',
+]);
+
+const VPN_CLIENT_MARKERS = new Set([
+  'singbox',
+  'sing-box',
+  'v2ray',
+  'v2rayn',
+  'v2rayng',
+  'hiddify',
+  'xray',
+  'marzban',
+  'shadowrocket',
+  'nekobox',
+  'nekoray',
+  'mihomo',
+  'clashmeta',
+  'quantumult',
+  'vless',
+  'vmess',
+  'trojan',
+  'hysteria',
+  'hysteria2',
+]);
+
+const VPN_CLIENT_QUERY_VALUES = new Set([
+  ...VPN_CLIENT_MARKERS,
+  'clash',
+  'happ',
+  'surge',
+  'loon',
+  'quanx',
+  'meta',
+]);
+
+const CONFIG_SUFFIX_RE = /\.(yaml|yml|json|txt|conf)$/i;
+const HIDDIFY_TAIL_SEGMENTS = new Set(['all.txt', 'config.json', 'sub', 'auto', 'clash', 'singbox', 'sing-box', 'v2ray', 'json']);
+const TOKEN_PREFIX_SEGMENTS = new Set(['s', 'k', 'key', 'keys', 'link', 'config', 'profile']);
 
 export type LinkKind = 'server' | 'sub';
 
@@ -285,7 +448,11 @@ export function parseAstraDeepLink(raw: string): ParsedImport | null {
  * on ordinary web URLs.
  */
 export function detectClipboardLink(raw: string): ClipboardCandidate | null {
-  if (!raw || raw.length > MAX_CLIPBOARD_LEN) return null;
+  return detectClipboardLinkInner(raw, 0);
+}
+
+function detectClipboardLinkInner(raw: string, depth: number): ClipboardCandidate | null {
+  if (!raw || raw.length > MAX_CLIPBOARD_LEN || depth > MAX_WRAPS) return null;
   const cleaned = cleanLinkInput(raw);
   if (!cleaned || /[\r\n]/.test(cleaned)) return null;
 
@@ -340,25 +507,30 @@ export function detectClipboardLink(raw: string): ClipboardCandidate | null {
     const host = u.hostname.toLowerCase();
     if (!host || isLocalOrPrivateHost(host)) return null;
 
-    // Redirect pages that explicitly wrap a subscription/server link are always valid.
+    // Redirect pages are only accepted when the wrapped target itself passes
+    // detection; otherwise ordinary login/OAuth ?redirect= URLs would trigger.
     const wrapped = innerFromPage(cleaned);
     if (wrapped && isSafeImportScheme(wrapped)) {
-      const kind = linkKind(wrapped);
-      if (kind) {
+      const inner = detectClipboardLinkInner(wrapped, depth + 1);
+      if (inner) {
         return {
           url: cleaned,
           name: '',
-          kind,
-          preview: importPreview(wrapped, kind),
+          kind: inner.kind,
+          preview: inner.preview,
           key: linkFingerprint(cleaned),
         };
       }
+      // Explicitly rejected VPN wrappers (e.g. happ://crypt* or happ://routing) must not fall through.
+      const wrappedScheme = schemeOf(wrapped);
+      if (wrappedScheme && VPN_APP_SCHEMES.has(wrappedScheme)) return null;
     }
 
     if ((u.pathname === '' || u.pathname === '/') && u.search === '') return null;
     if (NON_SUB_EXT.test(u.pathname)) return null;
     if (DOH_HOSTS.has(host) || DOH_PATH.test(u.pathname)) return null;
     if (isCommonWebHost(host)) return null;
+    if (!looksLikeSubscriptionHttpUrl(u)) return null;
 
     return {
       url: cleaned,
@@ -370,6 +542,169 @@ export function detectClipboardLink(raw: string): ClipboardCandidate | null {
   }
 
   return null;
+}
+
+/**
+ * Positive-signal check for plain http(s) URLs in the clipboard. Manual paste
+ * in AddDialog still accepts any http(s) URL; automatic hints require at least
+ * one subscription cue so everyday websites (forums, news, docs) stay quiet.
+ */
+function looksLikeSubscriptionHttpUrl(u: URL): boolean {
+  const host = u.hostname.toLowerCase();
+  const hostLabels = host.split('.');
+  const segments = u.pathname.split('/').filter(Boolean);
+  const lowerSegs = segments.map((s) => s.toLowerCase());
+
+  // 1. Happ-style "#Name?fallback-url=https://..." fragment.
+  if (hasFallbackUrlFragment(u.hash)) return true;
+
+  // 2. Explicit /sub or /subs segment (Marzban, 3x-ui, Remnawave, Hiddify, etc.).
+  const subIdx = lowerSegs.findIndex((s) => s === 'sub' || s === 'subs');
+  if (subIdx >= 0) {
+    const next = segments[subIdx + 1];
+    if (next) {
+      const nextLow = next.toLowerCase();
+      if (!NON_SUB_PAGE_WORDS.has(nextLow) && !isArticleSlug(next)) return true;
+    } else {
+      if (hasParamFrom(u.searchParams, SUB_QUERY_KEYS)) return true;
+      if (segments.slice(0, subIdx).some((seg) => looksLikeToken(seg))) return true;
+    }
+  }
+
+  // 3. /subscribe, /subscription, /subscriptions (common on ordinary sites too,
+  //    so require a client path, a token segment, or a subscription query param).
+  const subscribeIdx = lowerSegs.findIndex((s) => s === 'subscribe' || s === 'subscription' || s === 'subscriptions');
+  if (subscribeIdx >= 0) {
+    if (lowerSegs[subscribeIdx - 1] === 'client' && u.search !== '') return true;
+    const next = segments[subscribeIdx + 1];
+    if (next && looksLikeToken(next)) return true;
+    if (hasParamFrom(u.searchParams, STRONG_SUB_QUERY_KEYS)) return true;
+  }
+
+  // 4. Explicit VPN client/format cues in path or query paired with a token or config file.
+  const hasTokenSeg = segments.some((seg) => looksLikeToken(seg));
+  const hasConfigExt = CONFIG_SUFFIX_RE.test(u.pathname);
+  const hasVpnPathCue = lowerSegs.some((s) => VPN_CLIENT_MARKERS.has(s));
+  if (hasVpnPathCue && (hasTokenSeg || hasConfigExt || hasParamFrom(u.searchParams, STRONG_SUB_QUERY_KEYS))) {
+    return true;
+  }
+  if (hasVpnQueryCue(u.searchParams, lowerSegs, hasTokenSeg || hasConfigExt)) return true;
+
+  // 5. Subscription subdomain (sub.*, subs.*, subscribe.*) or VPN-named host.
+  const firstLabel = hostLabels[0] ?? '';
+  if (/^(?:subs?\d*|subscribe)$/.test(firstLabel)) {
+    if (segments.length >= 1 && segments.length <= 2) {
+      if (!NON_SUB_PAGE_WORDS.has(lowerSegs[0]!) && !isArticleSlug(segments[segments.length - 1]!) && /^[A-Za-z0-9_~.-]{3,}$/.test(segments[segments.length - 1]!)) {
+        return true;
+      }
+    } else if (segments.length === 0 && hasParamFrom(u.searchParams, STRONG_SUB_QUERY_KEYS)) {
+      return true;
+    }
+  }
+  if (isVpnNamedHost(hostLabels)) {
+    if (hasTokenSeg || hasTokenQueryParam(u.searchParams)) return true;
+  }
+
+  // 6. Hiddify-style /<proxy>/<uuid>/all.txt or /<proxy>/<uuid>/config.json.
+  const uuidIdx = segments.findIndex((seg) => UUID_RE.test(seg));
+  if (uuidIdx >= 0 && lowerSegs.slice(uuidIdx + 1).some((s) => HIDDIFY_TAIL_SEGMENTS.has(s))) {
+    return true;
+  }
+
+  // 7. Stealth/decoy domain carrying a bare high-entropy token or UUID with no web query.
+  if (u.search === '') {
+    if (segments.length === 1 && looksLikeHighEntropyToken(segments[0]!)) return true;
+    if (segments.length === 2 && TOKEN_PREFIX_SEGMENTS.has(lowerSegs[0]!) && looksLikeHighEntropyToken(segments[1]!)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function hasFallbackUrlFragment(hash: string): boolean {
+  if (!hash) return false;
+  const raw = hash.startsWith('#') ? hash.slice(1) : hash;
+  const decoded = decodePercentSafe(raw);
+  return /[?&]fallback-url=https?:\/\//i.test(decoded);
+}
+
+function isArticleSlug(seg: string): boolean {
+  return /^[a-z]+(?:-[a-z0-9]+){2,}$/.test(seg);
+}
+
+function isVpnNamedHost(labels: string[]): boolean {
+  return labels.some(
+    (label) =>
+      /^(?:vpn\d*|xray|v2ray|vless|marzban|hiddify|remna\w*|singbox|proxy\d*)$/.test(label) ||
+      /(?:^|-)vpn(?:\d*|-|$)/.test(label) ||
+      /^[a-z0-9]{2,}vpn\d*$/.test(label),
+  );
+}
+
+function hasParamFrom(params: URLSearchParams, allowed: Set<string>): boolean {
+  for (const [k, v] of params.entries()) {
+    if (allowed.has(k.toLowerCase()) && v.trim() !== '') return true;
+  }
+  return false;
+}
+
+function hasTokenQueryParam(params: URLSearchParams): boolean {
+  for (const [k, v] of params.entries()) {
+    const key = k.toLowerCase();
+    if ((key === 'token' || key === 'key' || key === 'uuid' || key === 'sub' || key === 'id') && looksLikeToken(v.trim())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasVpnQueryCue(params: URLSearchParams, lowerSegs: string[], hasPayload: boolean): boolean {
+  for (const [k, v] of params.entries()) {
+    const key = k.toLowerCase();
+    const val = v.trim().toLowerCase();
+    if (!val) continue;
+    if (
+      (key === 'clash' || key === 'singbox' || key === 'sing-box' || key === 'v2ray' || key === 'shadowrocket' || key === 'hiddify' || key === 'mu') &&
+      (hasPayload || lowerSegs.some((s) => TOKEN_PREFIX_SEGMENTS.has(s) || s === 'get' || s === 'api'))
+    ) {
+      return true;
+    }
+    if (key === 'sub' && (hasPayload || lowerSegs.some((s) => TOKEN_PREFIX_SEGMENTS.has(s) || s === 'get' || s === 'api'))) {
+      return true;
+    }
+    if (
+      (key === 'format' || key === 'client' || key === 'target' || key === 'type' || key === 'flag' || key === 'app') &&
+      VPN_CLIENT_QUERY_VALUES.has(val)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Opaque identifier/token when subscription context is already present. */
+function looksLikeToken(seg: string): boolean {
+  if (UUID_RE.test(seg)) return true;
+  if (/^[0-9a-f]{16,}$/i.test(seg) && /[0-9]/.test(seg) && /[a-f]/i.test(seg)) return true;
+  if (seg.length < 6 || !/^[A-Za-z0-9_-]+=*$/.test(seg)) return false;
+  const hasUpper = /[A-Z]/.test(seg);
+  const hasLower = /[a-z]/.test(seg);
+  const hasDigit = /[0-9]/.test(seg);
+  if (seg.includes('-') && !(hasUpper && hasLower)) return false;
+  return Number(hasUpper) + Number(hasLower) + Number(hasDigit) >= 2;
+}
+
+/** Strict high-entropy token for unhinted paths without /sub/ or VPN hostnames. */
+function looksLikeHighEntropyToken(seg: string): boolean {
+  if (UUID_RE.test(seg)) return true;
+  if (/^[0-9a-f]{24,}$/i.test(seg) && /[0-9]/.test(seg) && /[a-f]/i.test(seg)) return true;
+  if (seg.length < 16 || !/^[A-Za-z0-9_-]+=*$/.test(seg)) return false;
+  if (!/[A-Z]/.test(seg) || !/[a-z]/.test(seg)) return false;
+  if ((seg.match(/[0-9]/g)?.length ?? 0) < 2) return false;
+  // Reject title-cased slugs with a year/number like "My-Article-2026-Part-2".
+  if (/^[A-Z][a-z]+(?:-[A-Za-z0-9]+)+$/.test(seg)) return false;
+  return true;
 }
 
 /** Non-secret 64-bit hex fingerprint for deduplicating clipboard suggestions. */

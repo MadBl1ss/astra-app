@@ -237,11 +237,27 @@ test('detectClipboardLink recognizes valid VPN links and ignores noisy web URLs'
   assert.ok(gotOpaqueSs);
   assert.equal(gotOpaqueSs.preview, 'ss');
 
-  // Ordinary websites, homepages, private/LAN hosts, DoH URLs, encrypted app links, files, and plain text do not trigger hints.
+  // Ordinary websites (known and arbitrary unknown domains), homepages, private/LAN hosts,
+  // DoH URLs, encrypted app links, files, OAuth redirects, and plain text do not trigger hints.
   assert.equal(detectClipboardLink('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), null);
   assert.equal(detectClipboardLink('https://github.com/MadBl1ss/astra-app'), null);
   assert.equal(detectClipboardLink('https://notion.so/workspace/page'), null);
   assert.equal(detectClipboardLink('https://www.figma.com/file/abc123'), null);
+  assert.equal(detectClipboardLink('https://rutracker.org/forum/viewtopic.php?t=6543210'), null);
+  assert.equal(detectClipboardLink('https://some-tracker.org/forum/viewtopic.php?t=6543210'), null);
+  assert.equal(detectClipboardLink('https://random-forum.ru/topic/12345'), null);
+  assert.equal(detectClipboardLink('https://random-news.org/articles/2026/12/headline'), null);
+  assert.equal(detectClipboardLink('https://random-shop.ru/catalog/item-12345'), null);
+  assert.equal(detectClipboardLink('https://random-blog.com/subscribe'), null);
+  assert.equal(detectClipboardLink('https://random-blog.com/subscribe?utm_source=x'), null);
+  assert.equal(detectClipboardLink('https://random-saas.com/subscriptions/pricing'), null);
+  assert.equal(detectClipboardLink('https://random-saas.com/sub/billing'), null);
+  assert.equal(detectClipboardLink('https://nordvpn.com/pricing'), null);
+  assert.equal(detectClipboardLink('https://nordvpn.com/blog/what-is-vpn'), null);
+  assert.equal(detectClipboardLink('https://auth.example.com/login?redirect=https://app.example.com/dashboard'), null);
+  assert.equal(detectClipboardLink('https://panel.example.com/redirect?link=happ://crypt5/QUJD'), null);
+  assert.equal(detectClipboardLink('https://short.example.com/aB3dE5'), null);
+  assert.equal(detectClipboardLink('https://wiki.example.com/clash/barbarians'), null);
   assert.equal(detectClipboardLink('https://panel.example.com/'), null);
   assert.equal(detectClipboardLink('https://cdn.example.com/photo.png'), null);
   assert.equal(detectClipboardLink('http://127.0.0.1:1420/?mock=ok'), null);
@@ -257,4 +273,22 @@ test('detectClipboardLink recognizes valid VPN links and ignores noisy web URLs'
   assert.equal(detectClipboardLink('happ://routing/onadd/' + b64('{}')), null);
   assert.equal(detectClipboardLink('просто текст'), null);
   assert.equal(detectClipboardLink(SUB + '\n' + SUB), null);
+
+  // Common real-world VPN subscription URL patterns still trigger gentle hints.
+  assert.equal(detectClipboardLink('https://panel.example.com/sub/eyJhbGciOiJIUzI1NiJ9')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://panel.example.com/sub?token=abc123')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://panel.example.com/api/v1/client/subscribe?token=a1b2c3d4e5f67890')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://panel.example.com/subscribe/a1b2c3d4e5f67890')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://sub.provider.example/aBcDeFgH1234')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://sub.provider.example/my_account')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://sub.provider.example/login'), null);
+  assert.equal(detectClipboardLink('https://myvpn.example/550e8400-e29b-41d4-a716-446655440000')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://panel.example.com/link/aBcDeFg123?sub=3')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://panel.example.com/x8k2/550e8400-e29b-41d4-a716-446655440000/all.txt')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://stealth.example/k9M2pQ7xR4wN8vL3')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://stealth.example/s/k9M2pQ7xR4wN8vL3')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://stealth.example/7f3b9a2c4e1d8f0a6b5c3e2d1a9f8b7c')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://stealth.example/550e8400-e29b-41d4-a716-446655440000')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://stealth.example/abc#MyVPN?fallback-url=https://backup.example/abc')?.kind, 'sub');
+  assert.equal(detectClipboardLink('https://panel.example.com/redirect?link=happ://add/' + SUB)?.kind, 'sub');
 });

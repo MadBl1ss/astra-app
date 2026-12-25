@@ -67,6 +67,54 @@ export function listedIds(groups: Group[]): string[] {
   return [...new Set(groups.flatMap((g) => g.servers.map((x) => x.id)))];
 }
 
+/**
+ * Every server of a single subscription in the order its group lists them:
+ * starred ones first (in favourites' order), then by name.
+ */
+export function subOrderIds(s: State, favorites: Server[], subId: string): string[] {
+  const rank = new Map(favorites.map((x, i) => [x.id, i]));
+  return s.servers
+    .filter((x) => x.sub === subId)
+    .sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || byName(a, b))
+    .map((x) => x.id);
+}
+
+/**
+ * Subscription id when the active ping test targets servers of a single
+ * subscription only; null during multi-provider tests or when idle.
+ */
+export function testingSubOf(s: State): string | null {
+  if (!s.test) return null;
+  let only: string | null = null;
+  for (const x of s.servers) {
+    if (x.check === null) continue;
+    if (!x.sub) return null;
+    if (only === null) only = x.sub;
+    else if (only !== x.sub) return null;
+  }
+  return only;
+}
+
+/**
+ * Subscription id when the active speed test targets a single subscription's
+ * servers. A single-server test launched from a row does not claim a
+ * multi-server subscription pill.
+ */
+export function measuringSubOf(s: State): string | null {
+  if (!s.speed || s.speed.ids.length === 0) return null;
+  const byId = new Map(s.servers.map((x) => [x.id, x]));
+  let only: string | null = null;
+  for (const id of s.speed.ids) {
+    const srv = byId.get(id);
+    if (!srv || !srv.sub) return null;
+    if (only === null) only = srv.sub;
+    else if (only !== srv.sub) return null;
+  }
+  if (!only) return null;
+  if (s.speed.ids.length === 1 && s.servers.filter((x) => x.sub === only).length > 1) return null;
+  return only;
+}
+
 /** The most servers the daemon measures in one speed test. */
 export const SPEED_MAX = 30;
 

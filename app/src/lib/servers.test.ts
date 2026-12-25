@@ -16,7 +16,7 @@ registerHooks({
   },
 });
 
-const { SPEED_MAX, favoritesOf, groupServers, listedIds, subPool } = await import('./servers.ts');
+const { SPEED_MAX, favoritesOf, groupServers, listedIds, measuringSubOf, subOrderIds, subPool, testingSubOf } = await import('./servers.ts');
 
 function sub(id: string, name: string, servers: number): Sub {
   return {
@@ -160,4 +160,83 @@ test('subPool returns all servers by name up to SPEED_MAX and caps larger subs b
   assert.ok(!pool.ids.includes('s-0'));
   assert.ok(!pool.ids.includes('s-1'));
   assert.ok(!pool.ids.includes('s-2'));
+});
+
+test('subOrderIds returns a single subscription in group order (starred first, then by name)', () => {
+  const subs = [sub('s1', 'Klex', 3), sub('s2', 'Port', 1)];
+  const servers = [
+    server('a', { name: 'Швеция 10', sub: 's1' }),
+    server('b', { name: 'Швеция 2', sub: 's1', favorite: true, order: 2 }),
+    server('c', { name: 'Германия 1', sub: 's1', favorite: true, order: 0 }),
+    server('p1', { name: 'Финляндия 1', sub: 's2', favorite: true, order: 1 }),
+  ];
+  const s = makeState(subs, servers);
+  assert.deepEqual(subOrderIds(s, favoritesOf(s), 's1'), ['c', 'b', 'a']);
+  assert.deepEqual(subOrderIds(s, favoritesOf(s), 's2'), ['p1']);
+  assert.deepEqual(subOrderIds(s, favoritesOf(s), 'missing'), []);
+});
+
+test('testingSubOf and measuringSubOf identify single-provider runs without false positives', () => {
+  const subs = [sub('s1', 'Klex', 2), sub('s2', 'Port', 1)];
+  const baseServers = [
+    server('a', { sub: 's1' }),
+    server('b', { sub: 's1' }),
+    server('c', { sub: 's2' }),
+    server('l1', { sub: '' }),
+  ];
+
+  const idle = { ...makeState(subs, baseServers), test: null, speed: null } as State;
+  assert.equal(testingSubOf(idle), null);
+  assert.equal(measuringSubOf(idle), null);
+
+  // Ping test covering only s1 -> 's1'.
+  const testS1 = {
+    ...idle,
+    test: { started: '2026-12-24T12:00:00Z', stage: 'testing', own: false, done: 0, total: 2, alive: 0 },
+    servers: [
+      server('a', { sub: 's1', check: 'running' }),
+      server('b', { sub: 's1', check: 'queued' }),
+      server('c', { sub: 's2', check: null }),
+    ],
+  } as State;
+  assert.equal(testingSubOf(testS1), 's1');
+
+  // Ping test spanning multiple providers -> null.
+  const testAll = {
+    ...testS1,
+    servers: [
+      server('a', { sub: 's1', check: 'running' }),
+      server('c', { sub: 's2', check: 'queued' }),
+    ],
+  } as State;
+  assert.equal(testingSubOf(testAll), null);
+
+  // Speed test of a whole multi-server provider -> 's1'.
+  const speedS1 = {
+    ...idle,
+    speed: {
+      started: '2026-12-24T12:00:00Z',
+      stage: 'testing',
+      own: false,
+      ids: ['a', 'b'],
+      current: 'a',
+      phase: 'download',
+      results: [],
+      maxBytes: 25_000_000,
+      maxSeconds: 8,
+    },
+  } as State;
+  assert.equal(measuringSubOf(speedS1), 's1');
+
+  // Single-server row test inside a multi-server provider -> null (does not claim the whole provider pill).
+  const speedOneOfMany = { ...speedS1, speed: { ...speedS1.speed!, ids: ['a'] } } as State;
+  assert.equal(measuringSubOf(speedOneOfMany), null);
+
+  // Single-server provider tested by itself -> 's2'.
+  const speedSole = { ...speedS1, speed: { ...speedS1.speed!, ids: ['c'] } } as State;
+  assert.equal(measuringSubOf(speedSole), 's2');
+
+  // Cross-provider speed test (e.g. best/favorites) -> null.
+  const speedMixed = { ...speedS1, speed: { ...speedS1.speed!, ids: ['a', 'c'] } } as State;
+  assert.equal(measuringSubOf(speedMixed), null);
 });
